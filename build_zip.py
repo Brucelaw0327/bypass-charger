@@ -7,13 +7,14 @@
     python build_zip.py
 
 输出:
-    bypass-charger-<版本>.zip
+    dist/bypass-charger-<版本>.zip
 
 注意:
     zip 内路径必须用正斜杠。Windows 的 Compress-Archive 会写成反斜杠，
     Android 端解压时会被当成单个文件名，导致模块安装失败。
     文件名必须用纯 ASCII：GitHub Release 会清洗中文等非 ASCII 字符，
     导致下载下来变成 "_v10.0.zip" 这种残缺名字。
+    dist/ 下的 zip 不入库（.gitignore 有 dist/*.zip），任何一版都能从 tag 重新构建。
 """
 
 import os
@@ -70,7 +71,9 @@ def resolve(candidates):
 
 def main():
     version = read_version()
-    out = os.path.join(BASE, "bypass-charger-%s.zip" % version)
+    dist = os.path.join(BASE, "dist")
+    os.makedirs(dist, exist_ok=True)
+    out = os.path.join(dist, "bypass-charger-%s.zip" % version)
 
     entries = []
     for arc, candidates in FILES:

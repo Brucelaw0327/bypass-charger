@@ -440,7 +440,14 @@ bypass_charger/                         模块源码（仓库）
 │   └── updater-script
 ├── update.json                       在线更新清单（管理器拉取）
 ├── CHANGELOG.md                      更新日志（管理器显示）
-└── build_zip.py                      打包脚本
+├── build_zip.py                      打包脚本（输出到 dist/）
+├── dist/                             构建产物（zip 不入库）
+│   ├── README.md
+│   └── bypass-charger-<版本>.zip     打出来的模块包
+└── tools/                            真机排查工具（不参与运行）
+    ├── README.md
+    ├── diag.sh                       只读诊断（机型/节点/进程/日志一次采全）
+    └── reset.sh                      充电节点复位（清卸载残留）
 
 安装后运行时生成的：
 /data/adb/modules/bypass_charger/
