@@ -29,13 +29,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: module-${{ steps.meta.outputs.version }}
-          path: '*.zip'
+          path: 'dist/*.zip'
 
       - name: Create Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: '*.zip'
+          files: 'dist/*.zip'
           generate_release_notes: true
 
       # 同步 update.json 到 main，让各 Root 管理器能检测到新版本
