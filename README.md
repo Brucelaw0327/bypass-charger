@@ -77,18 +77,20 @@
 | 小米平板 6S Pro | `24018RPACC` | 第二代骁龙8（SM8550） | Android 16 / HyperOS 3 | KernelSU | 兼容模式（`qcom-battery/night_charging`） |
 | Redmi K60 Pro | `22127RK46C` (socrates) | 第二代骁龙8（SM8550） | Android 15 / HyperOS 3 | KernelSU | 兼容模式（`qcom-battery/night_charging`） |
 | 小米平板 6 Pro | `23046RP50C` | 第一代骁龙8+（SM8475） | Android 14 / HyperOS 3 | KernelSU | 兼容模式（`qcom-battery/night_charging`） |
+| Redmi K50 Pro | `22011211C` (matisse) | 天玑 9000（mt6983） | Android 14 / HyperOS 2.0.6 | KernelSU | 兼容模式（`battery/night_charging`） |
 
-**芯片与模式的关系（六台实测归纳）：**
+**芯片与模式的关系（七台实测归纳）：**
 
 - 第五代骁龙8至尊版（SM8850）→ 充电驱动提供 `soc_limit` → **精确模式（1–100%）**
-- 小米**玄戒 O1**、第一代骁龙8+（SM8475）、第二代骁龙8（SM8550）→ 无 `soc_limit` → 兼容模式（最低 80%）
-- ⚠️ **联发科（天玑）机型尚未实测**，无法保证；需真机验证其充电节点名（见下方手动确认）
+- 小米**玄戒 O1**、第一代骁龙8+（SM8475）、第二代骁龙8（SM8550）、**天玑 9000（mt6983）** → 无 `soc_limit` → 兼容模式（最低 80%）
+- 联发科机型用 MTK 电量计的 `battery/night_charging`（实测 K50 Pro：写 1 后电流从 2.5A 直接降到 0，写 0 立刻恢复充电，双向都有效）
 
 不同机型的节点路径和名称都不一样，模块已自动探测：
 
 - 第五代骁龙8至尊版（SM8850）：`platform/soc/soc:smart_charge/smart_night` + `soc_limit`
 - 小米玄戒 O1：`platform/smart_charge/smart_night`（无 `soc_limit`）
 - 第一代骁龙8+（SM8475）/ 第二代骁龙8（SM8550）：`qcom-battery/night_charging`
+- 天玑 9000（mt6983）：`battery/night_charging`（真实路径在 `mtk_gauge` 下）
 
 如果你的机型节点名字不一样，可以手动确认：
 
