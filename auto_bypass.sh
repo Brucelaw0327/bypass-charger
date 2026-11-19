@@ -100,7 +100,9 @@ find_node() {
 CONTROL_FILE=$(find_node)
 if [ -z "$CONTROL_FILE" ]; then
   lge "致命错误: 未找到夜间充电控制节点，本机型可能不支持"
-  exit 1
+  # 退出码 3 = 本机型没有控制节点（看护据此放弃重启）。
+  # 不能用 1：mksh 下被 TERM/INT 结束的脚本退出码也是 1，会和「正常被停止」混淆。
+  exit 3
 fi
 lg "控制节点: $CONTROL_FILE"
 

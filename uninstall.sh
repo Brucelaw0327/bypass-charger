@@ -16,12 +16,7 @@ ORIG_ENV="$DATA/orig.env"
 
 # 0. 先停看护与监听器（-9 立即生效，避免它们再把守护拉起）
 #    注意要杀整棵进程树：watch.sh 是 logcat 管道的父进程，只杀主进程会留下孤儿。
-kill_tree() {
-  for _c in $(pgrep -P "$1" 2>/dev/null); do
-    kill_tree "$_c"
-  done
-  kill -9 "$1" 2>/dev/null
-}
+#    kill_tree / sweep_logcat 定义在 common.sh（上面已 source）
 : > "$MODDIR/.stop" 2>/dev/null
 SLOCK="$MODDIR/.supervise.lock"
 if [ -f "$SLOCK/pid" ]; then
@@ -34,6 +29,7 @@ if [ -f "$WLOCK/pid" ]; then
   [ -n "$WPID" ] && kill_tree "$WPID"
 fi
 rm -rf "$SLOCK" "$WLOCK" 2>/dev/null
+sweep_logcat
 
 # 1. 停止守护进程并确认真的退出，否则它会继续写节点、把下面的还原值覆盖回去
 PIDFILE="$MODDIR/daemon.pid"

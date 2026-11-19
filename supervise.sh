@@ -1,56 +1,78 @@
 #!/system/bin/sh
-# supervise.sh —— 守护进程看护：auto_bypass.sh 意外退出后自动重启
+# supervise.sh —— 看护进程：守护进程 / 插拔监听 双双保活
 #
-# 为什么需要它：守护进程虽然是一个 while 死循环，但仍可能被
-# 内核 OOM 杀掉、或遇到意外信号退出；有看护后能在 3 秒内自动拉起。
+# 为什么需要它：守护进程是 while 死循环，但仍可能被内核 OOM 杀掉、或遇到意外信号
+# 退出；监听器 watch.sh 同样可能挂掉。看护每 5 秒巡检一次，谁没了就把谁拉起来。
 #
 # 退出条件（都不再重启）：
 #   1. 模块被 KernelSU 禁用（$MODDIR/disable 存在）
 #   2. 用户手动 stop（$MODDIR/.stop 存在，由 webui.sh stop 写入、start 清除）
-#   3. 守护进程报告致命错误（退出码 1：本机型找不到充电控制节点）
-#      —— 这种情况重启多少次都没用，只会空转烧电，故直接放弃并记日志。
+#   3. 守护进程连续多次返回退出码 3（本机型没有充电控制节点，重启无意义）
+#
+# 退出码约定（auto_bypass.sh）：
+#   3 = 没找到控制节点（致命，不再重启）
+#   其它 = 被信号结束 / 正常退出，按「异常」处理并退避重启
+#   注意：mksh 下被 TERM/INT 结束的脚本退出码是 1，所以不能用 1 当致命标记。
 
 MODDIR=${0%/*}
 LOCK="$MODDIR/.supervise.lock"
 LOG="$MODDIR/bypass.log"
 WATCH_LOCK="/data/adb/bypass_charger/.watch.lock"
-WATCH_PID=""
+DPID=""
+
+# kill_tree / sweep_logcat 等公共函数（与守护进程、WebUI、卸载共用）
+. "$MODDIR/common.sh"
 
 slog() {
-  echo "$(date '+%m-%d %H:%M:%S') [W] $*" >> "$LOG" 2>/dev/null
+  echo "$(date '+%m-%d %H:%M:%S') [W] 看护($$)：$*" >> "$LOG" 2>/dev/null
 }
 
-# 递归杀掉整棵进程树。watch.sh 是 logcat 管道的父进程，
-# 只杀主进程会把 logcat 和 while 子 shell 留成孤儿（实测 PPID=1 还赖着不走）。
-kill_tree() {
-  for _c in $(pgrep -P "$1" 2>/dev/null); do
-    kill_tree "$_c"
-  done
-  kill -9 "$1" 2>/dev/null
-}
-
-# 停掉插拔监听器：按锁文件里的 pid 认（校验 cmdline 防 pid 复用），再兜底杀自己记录的子进程
-kill_watch() {
-  _wp=""
-  [ -f "$WATCH_LOCK/pid" ] && { _wp=""; read -r _wp 2>/dev/null < "$WATCH_LOCK/pid"; }
-  case "$_wp" in
-    ''|*[!0-9]*) ;;
-    *)
-      case "$(tr '\0' ' ' < "/proc/$_wp/cmdline" 2>/dev/null)" in
-        *watch.sh*) kill_tree "$_wp" ;;
-      esac
-      ;;
+# 监听器是否活着（认锁里的 pid + cmdline，防 pid 复用）
+watch_alive() {
+  _w=""
+  [ -f "$WATCH_LOCK/pid" ] && { _w=""; read -r _w 2>/dev/null < "$WATCH_LOCK/pid"; }
+  case "$_w" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$_w/cmdline" ] || return 1
+  case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_w/cmdline")" in
+    *watch.sh*) return 0 ;;
   esac
-  [ -n "$WATCH_PID" ] && kill_tree "$WATCH_PID"
-  WATCH_PID=""
+  return 1
+}
+
+# 停掉监听器：按锁文件 pid 认，再兜底清锁目录与孤儿 logcat
+kill_watch() {
+  if watch_alive; then
+    _w=""; read -r _w 2>/dev/null < "$WATCH_LOCK/pid"
+    kill_tree "$_w"
+  fi
   rm -rf "$WATCH_LOCK" 2>/dev/null
+  sweep_logcat
+}
+
+# 停守护：先 TERM 让它走 cleanup（恢复充电），超时才 -9
+kill_daemon() {
+  [ -z "$DPID" ] && return 0
+  kill "$DPID" 2>/dev/null
+  _i=0
+  while [ -d "/proc/$DPID" ] && [ "$_i" -lt 15 ]; do
+    sleep 0.2; _i=$((_i + 1))
+  done
+  [ -d "/proc/$DPID" ] && kill_tree "$DPID"
+  wait "$DPID" 2>/dev/null
+  DPID=""
+}
+
+cleanup() {
+  kill_daemon
+  kill_watch
+  rm -rf "$LOCK" 2>/dev/null
 }
 
 # 单实例：mkdir 原子锁 + /proc cmdline 校验（光看 pid 会被复用骗到）
 if ! mkdir "$LOCK" 2>/dev/null; then
   _op=""; read -r _op 2>/dev/null < "$LOCK/pid"
   if [ -n "$_op" ] && [ -r "/proc/$_op/cmdline" ]; then
-    case "$(tr '\0' ' ' < "/proc/$_op/cmdline" 2>/dev/null)" in
+    case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_op/cmdline")" in
       *supervise.sh*) exit 0 ;;
     esac
   fi
@@ -58,46 +80,70 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   mkdir "$LOCK" 2>/dev/null || exit 0
 fi
 echo $$ > "$LOCK/pid" 2>/dev/null
-trap 'kill_watch; rm -rf "$LOCK" 2>/dev/null' EXIT
+trap cleanup EXIT
 
 FAST=0          # 连续「秒退」次数，用来做退避，避免看护把电池烧在这上面
+NODE_FAIL=0     # 连续「找不到控制节点」次数，认定不支持前不轻易放弃
+NAP=0           # 本次重启前要等的秒数
+T0=0
+
 while :; do
-  # 被禁用 / 手动停止 → 看护退出，不再拉起守护
+  # 被禁用 / 手动停止 → 看护退出，不再拉起
   [ -f "$MODDIR/disable" ] && break
   [ -f "$MODDIR/.stop" ] && break
 
-  # 清掉上一轮/遗留的监听器，保证同一时刻只有一个（顺手清掉它留下的锁目录）
-  kill_watch
+  # ---------- 插拔监听：没了就拉起 ----------
+  if ! watch_alive; then
+    rm -rf "$WATCH_LOCK" 2>/dev/null
+    sweep_logcat
+    sh "$MODDIR/watch.sh" >/dev/null 2>&1 &
+    sleep 1
+  fi
 
-  # 启动插拔监听器（后台），与本次守护同生命周期
-  sh "$MODDIR/watch.sh" >/dev/null 2>&1 &
-  WATCH_PID=$!
+  # ---------- 守护进程：没了就按退避策略重启 ----------
+  if [ -n "$DPID" ] && [ -d "/proc/$DPID" ]; then
+    sleep 5
+    continue
+  fi
 
-  # 运行守护（前台）
+  if [ -n "$DPID" ]; then
+    # 上一轮拉起的守护已经退出，先收尸并判断退出原因
+    wait "$DPID" 2>/dev/null
+    RC=$?
+    DUR=$(( $(date +%s) - T0 ))
+    DPID=""
+
+    if [ "$RC" = "3" ]; then
+      # 找不到控制节点：可能只是 sysfs 节点被系统重建的瞬时窗口（实测遇到过），
+      # 连续 5 次才认定本机型不支持。
+      NODE_FAIL=$((NODE_FAIL + 1))
+      if [ "$NODE_FAIL" -ge 5 ]; then
+        slog "连续 ${NODE_FAIL} 次未找到充电控制节点，认定本机型不支持，停止自动重启"
+        break
+      fi
+      slog "未找到充电控制节点（第 ${NODE_FAIL} 次），10 秒后重试"
+      NAP=10
+    else
+      # 正常被停止（stop/disable）时循环开头就会 break，走到这里基本是异常退出。
+      # 跑够 30 秒才算「正常运行后崩溃」（如被 OOM 杀）→ 立即拉起；
+      # 短命反复退出 → 逐步退避，避免 3 秒一次的空转把电烧掉。
+      if [ "$DUR" -ge 30 ]; then
+        FAST=0
+        NAP=0
+      else
+        FAST=$((FAST + 1))
+        NAP=3
+        [ "$FAST" -gt 3 ] && NAP=$((FAST * 5))
+        [ "$NAP" -gt 60 ] && NAP=60
+      fi
+      [ "$FAST" -ge 3 ] && slog "守护进程 ${DUR} 秒内退出（rc=$RC），${NAP} 秒后重启"
+    fi
+  fi
+
+  [ "$NAP" -gt 0 ] && sleep "$NAP"
+  NAP=0
   T0=$(date +%s)
-  sh "$MODDIR/auto_bypass.sh" >/dev/null 2>&1
-  RC=$?
-  T1=$(date +%s)
-  DUR=$((T1 - T0))
-
-  # 守护退出后，强杀监听器（它在 logcat 管道里会屏蔽 TERM，只能用 -9）
-  kill_watch
-
-  # 退出码 1 = 找不到控制节点（本机型不支持），重启无意义
-  if [ "$RC" = "1" ]; then
-    slog "看护：守护进程启动失败（未找到充电控制节点），停止自动重启"
-    break
-  fi
-
-  # 退避：正常退出（如模块被停用前的短暂退出）3 秒后重启；
-  # 若连续秒退，逐步拉长到 60 秒，避免 3 秒一次的死循环空转
-  if [ "$DUR" -lt 15 ]; then
-    FAST=$((FAST + 1))
-  else
-    FAST=0
-  fi
-  NAP=3
-  [ "$FAST" -gt 3 ] && NAP=$((FAST * 5))
-  [ "$NAP" -gt 60 ] && NAP=60
-  sleep "$NAP"
+  sh "$MODDIR/auto_bypass.sh" >/dev/null 2>&1 &
+  DPID=$!
+  sleep 2
 done

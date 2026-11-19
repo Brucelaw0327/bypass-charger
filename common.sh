@@ -27,3 +27,32 @@ write_node() {
     echo "$2" > "$1" 2>/dev/null
   ) 9>"$NODE_LOCK"
 }
+
+# ============================================================
+# 进程树清理
+#
+# watch.sh 是 `logcat | while read` 管道的父进程，只 kill 主进程会把
+# logcat 和 while 子 shell 留成 PPID=1 的孤儿（实测赖着不走、继续占 CPU 和锁），
+# 所以停监听必须整棵树一起杀。
+# ============================================================
+
+# $1=进程 PID，递归杀掉它的所有子孙后再杀它自己
+kill_tree() {
+  for _c in $(pgrep -P "$1" 2>/dev/null); do
+    kill_tree "$_c"
+  done
+  kill -9 "$1" 2>/dev/null
+}
+
+# 清理监听器留下的 logcat 孤儿：watch 主进程被 -9 后，管道里的 logcat 会孤儿化，
+# 杀掉它之后，读它输出的子 shell 会收到 EOF 自行退出。
+# 只认 argv 为 logcat -b events -s battery_status:I 的进程，避免误杀别的 shell。
+sweep_logcat() {
+  for _p in $(pgrep -f "battery_status:I" 2>/dev/null); do
+    case "$_p" in ''|*[!0-9]*) continue ;; esac
+    case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_p/cmdline")" in
+      "logcat -b events -s battery_status:I"*) kill_tree "$_p" ;;
+      "/system/bin/logcat -b events -s battery_status:I"*) kill_tree "$_p" ;;
+    esac
+  done
+}

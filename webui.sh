@@ -201,19 +201,13 @@ supervisor_alive() {
   _sp=""; read -r _sp 2>/dev/null < "$MODULE_DIR/.supervise.lock/pid"
   [ -n "$_sp" ] || return 1
   [ -r "/proc/$_sp/cmdline" ] || return 1
-  case "$(tr '\0' ' ' < "/proc/$_sp/cmdline" 2>/dev/null)" in
+  case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_sp/cmdline")" in
     *supervise.sh*) return 0 ;;
   esac
   return 1
 }
 
-# 递归杀掉整棵进程树（watch.sh 是 logcat 管道的父进程，只杀主进程会留孤儿）
-kill_tree() {
-  for _c in $(pgrep -P "$1" 2>/dev/null); do
-    kill_tree "$_c"
-  done
-  kill -9 "$1" 2>/dev/null
-}
+# 递归杀树 / 清扫孤儿 logcat 定义在 common.sh（与看护、卸载共用）
 
 # 停掉插拔监听器（按锁文件 pid，校验 cmdline 防 pid 复用）
 kill_watch() {
@@ -222,12 +216,13 @@ kill_watch() {
   case "$_wp" in
     ''|*[!0-9]*) ;;
     *)
-      case "$(tr '\0' ' ' < "/proc/$_wp/cmdline" 2>/dev/null)" in
+      case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_wp/cmdline")" in
         *watch.sh*) kill_tree "$_wp" ;;
       esac
       ;;
   esac
   rm -rf "$_wl" 2>/dev/null
+  sweep_logcat
 }
 
 case "$1" in

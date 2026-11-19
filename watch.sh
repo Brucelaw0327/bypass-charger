@@ -23,7 +23,7 @@ mkdir -p "$DATA_DIR" 2>/dev/null
 if ! mkdir "$LOCK" 2>/dev/null; then
   _op=""; read -r _op 2>/dev/null < "$LOCK/pid"
   if [ -n "$_op" ] && [ -r "/proc/$_op/cmdline" ]; then
-    case "$(tr '\0' ' ' < "/proc/$_op/cmdline" 2>/dev/null)" in
+    case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_op/cmdline")" in
       *watch.sh*) exit 0 ;;
     esac
   fi
@@ -37,13 +37,13 @@ wake_daemon() {
   _p=""; read -r _p 2>/dev/null < "$MODDIR/daemon.pid"
   case "$_p" in ''|*[!0-9]*) return 0 ;; esac
   [ -r "/proc/$_p/cmdline" ] || return 0
-  case "$(tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null)" in
+  case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_p/cmdline")" in
     *auto_bypass.sh*) ;;
     *) return 0 ;;
   esac
   # 杀掉 nap 里那个 sleep，wait 立刻返回
   for _c in $(pgrep -P "$_p" 2>/dev/null); do
-    case "$(tr '\0' ' ' < "/proc/$_c/cmdline" 2>/dev/null)" in
+    case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_c/cmdline")" in
       *sleep*) kill "$_c" 2>/dev/null ;;
     esac
   done
