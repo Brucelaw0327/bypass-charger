@@ -270,12 +270,12 @@ case "$1" in
       fi
     fi
 
-    PID=""; read -r PID 2>/dev/null < "$PID_FILE"
-    if [ -n "$PID" ] && [ -d "/proc/$PID" ]; then
+    PID=$(daemon_pid)
+    if [ -n "$PID" ]; then
       ALIVE=1
     else
       ALIVE=0
-      [ -z "$PID" ] && PID=none
+      PID=none
     fi
 
     [ -f "$MODULE_DIR/disable" ] && KDIS=1 || KDIS=0
@@ -319,7 +319,7 @@ case "$1" in
     _n=$(wc -l < "$_wl" 2>/dev/null)
     [ -n "$_n" ] && [ "$_n" -gt 300 ] && tail -150 "$_wl" > "$_wl.tmp" 2>/dev/null && mv "$_wl.tmp" "$_wl" 2>/dev/null
     # 通知守护进程立刻重新裁决，不必等满一个巡检周期
-    _dpid=""; read -r _dpid 2>/dev/null < "$PID_FILE"
+    _dpid=$(daemon_pid)
     [ -n "$_dpid" ] && kill -USR1 "$_dpid" 2>/dev/null
     echo "$_r"
     ;;
@@ -327,8 +327,8 @@ case "$1" in
   wake)
     # WebUI 打开时调用：唤醒处于长睡的守护进程，立刻裁决一次并刷新状态。
     # status 本身即时读 sysfs，但旁路开关的裁决由守护进程负责，需要唤醒它。
-    _dpid=""; read -r _dpid 2>/dev/null < "$PID_FILE"
-    if [ -n "$_dpid" ] && [ -d "/proc/$_dpid" ]; then
+    _dpid=$(daemon_pid)
+    if [ -n "$_dpid" ]; then
       kill -USR1 "$_dpid" 2>/dev/null
       echo "OK=woken"
     else
@@ -351,7 +351,7 @@ case "$1" in
   stop)
     # 写停止标记让看护不再拉起，再杀守护走 cleanup 恢复充电
     : > "$MODULE_DIR/.stop" 2>/dev/null
-    PID=""; read -r PID 2>/dev/null < "$PID_FILE"
+    PID=$(daemon_pid)
     if [ -n "$PID" ]; then
       kill "$PID" 2>/dev/null          # TERM：让守护进程走 cleanup 自己释放锁
       i=0

@@ -17,6 +17,9 @@ DATA_DIR=${DATA_DIR_OVERRIDE:-/data/adb/bypass_charger}
 LASTFILE="$DATA_DIR/.plugged"
 LOCK="$DATA_DIR/.watch.lock"
 
+# 公共函数：daemon_pid（找守护进程 pid，pid 文件被误删时用单实例锁兜底）
+. "$MODDIR/common.sh"
+
 mkdir -p "$DATA_DIR" 2>/dev/null
 
 # 单实例：mkdir 原子锁 + /proc cmdline 校验（防 pid 复用）
@@ -34,13 +37,7 @@ echo $$ > "$LOCK/pid" 2>/dev/null
 trap 'rm -rf "$LOCK" 2>/dev/null' EXIT
 
 wake_daemon() {
-  _p=""; read -r _p 2>/dev/null < "$MODDIR/daemon.pid"
-  case "$_p" in ''|*[!0-9]*) return 0 ;; esac
-  [ -r "/proc/$_p/cmdline" ] || return 0
-  case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_p/cmdline")" in
-    *auto_bypass.sh*) ;;
-    *) return 0 ;;
-  esac
+  _p=$(daemon_pid) || return 0
   # 杀掉 nap 里那个 sleep，wait 立刻返回
   for _c in $(pgrep -P "$_p" 2>/dev/null); do
     case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_c/cmdline")" in

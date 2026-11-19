@@ -28,6 +28,22 @@ write_node() {
   ) 9>"$NODE_LOCK"
 }
 
+# 找守护进程 pid：先看 daemon.pid，再用单实例锁里的 pid 兜底
+# （锁里的 pid 只有持有者自己会删；旧实例的 cleanup 误删 daemon.pid 时靠它兜住）
+# 成功 echo pid 并返回 0，找不到返回 1
+daemon_pid() {
+  for _f in "$MODULE_DIR/daemon.pid" "$MODULE_DIR/.lock/pid"; do
+    [ -f "$_f" ] || continue
+    _p=""; read -r _p 2>/dev/null < "$_f"
+    case "$_p" in ''|*[!0-9]*) continue ;; esac
+    [ -r "/proc/$_p/cmdline" ] || continue
+    case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_p/cmdline")" in
+      *auto_bypass.sh*) echo "$_p"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
 # ============================================================
 # 进程树清理
 #

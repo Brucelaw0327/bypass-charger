@@ -149,10 +149,33 @@ echo "$SELF" > "$LOCK_DIR/pid" 2>/dev/null
 echo "$SELF" > "$PID_FILE" 2>/dev/null
 chmod 644 "$PID_FILE" 2>/dev/null
 
+# ---------- 旧实例清理（只用拿到锁的实例做，避免互相残杀）----------
+# 模块升级会整个替换模块目录，连 .lock 一起没了，但旧守护进程还在跑
+# （它的 fd 指向已删除的旧文件），新守护拿到新锁后两者并存、互抢节点（真机遇到过）。
+# 只认 cmdline 恰为「sh <模块目录>/auto_bypass.sh」的进程，不碰任何 shell / 子 shell。
+kill_old_instances() {
+  for _p in $(pgrep -f "bypass_charger/auto_bypass.sh" 2>/dev/null); do
+    case "$_p" in ''|*[!0-9]*) continue ;; esac
+    [ "$_p" = "$SELF" ] && continue
+    case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_p/cmdline")" in
+      "sh $MODULE_DIR/auto_bypass.sh "*) ;;
+      *) continue ;;
+    esac
+    lgw "发现旧守护实例 PID=$_p，已清理"
+    kill "$_p" 2>/dev/null
+    _i=0
+    while [ -d "/proc/$_p" ] && [ "$_i" -lt 10 ]; do
+      sleep 0.2; _i=$((_i + 1))
+    done
+    kill_tree "$_p"
+  done
+}
+kill_old_instances
+
 # ---------- 旧版本实例清理 ----------
-# 注意：不再在这里扫描 /proc。遍历 800+ 进程逐个 fork tr 需要 20 秒，
-# 会严重拖延启动；而 mkdir 锁已经保证新版本只有一个实例。
-# 遗留的旧版本实例由安装/部署阶段一次性清理即可。
+# 注意：这里只做「同名进程」清理（见上面 kill_old_instances），
+# 不做全 /proc 扫描 —— 遍历 800+ 进程逐个 fork tr 需要 20 秒，会严重拖延启动。
+# mkdir 锁保证新版本只有一个实例，锁被模块升级冲掉的情况由上面的逻辑兜住。
 
 # 退出时确保恢复充电并释放锁
 cleanup() {
@@ -161,8 +184,13 @@ cleanup() {
   write_node "$CONTROL_FILE" 0
   # 精确模式：必须同时放开 soc_limit，否则停充后上限残留，设备充不到 100%
   [ -n "$SOC_LIMIT_FILE" ] && write_node "$SOC_LIMIT_FILE" 100
-  rm -f "$PID_FILE"
-  rm -rf "$LOCK_DIR" 2>/dev/null
+  # 只清理属于自己的运行文件：退出时可能已经有新实例在跑，
+  # 无条件删除会把新实例的 pid / 锁删掉（真机遇到过：新守护还在跑但 daemon.pid 没了，
+  # 结果 WebUI 显示「未运行」、插拔唤醒也找不到守护）
+  _pd=""; read -r _pd 2>/dev/null < "$PID_FILE"
+  [ "$_pd" = "$$" ] && rm -f "$PID_FILE"
+  _ld=""; read -r _ld 2>/dev/null < "$LOCK_DIR/pid"
+  [ "$_ld" = "$$" ] && rm -rf "$LOCK_DIR" 2>/dev/null
   lg "守护进程退出，已恢复充电"
 }
 # 只在真正退出时清理一次；INT/TERM 必须显式 exit，
@@ -266,6 +294,10 @@ while :; do
     lgw "检测到 disable 标记，退出"
     break
   fi
+
+  # pid 文件被误删时补写（WebUI / 插拔唤醒都靠它找守护进程）
+  _pnow=""; read -r _pnow 2>/dev/null < "$PID_FILE"
+  [ "$_pnow" = "$SELF" ] || echo "$SELF" > "$PID_FILE" 2>/dev/null
 
   # 每轮重新加载配置，实现 WebUI 热改
   [ -f "$CONF_FILE" ] && . "$CONF_FILE" 2>/dev/null
