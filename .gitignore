@@ -15,3 +15,6 @@ stage/
 .DS_Store
 Thumbs.db
 *.swp
+
+# AI 交接材料（会话记录，体积大，不入库）
+AI_HANDOVER/

@@ -16,7 +16,7 @@ set_perm_recursive() {
 set_perm_recursive $MODPATH 0 0 0755
 
 # 可执行脚本
-for f in auto_bypass.sh service.sh webui.sh uninstall.sh; do
+for f in auto_bypass.sh service.sh webui.sh supervise.sh watch.sh uninstall.sh; do
   [ -f "$MODPATH/$f" ] && chmod 0755 "$MODPATH/$f"
 done
 

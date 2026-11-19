@@ -13,6 +13,9 @@ MODDIR=${0%/*}
   done
   sleep 10
 
-  # 直接交给守护进程，单实例由它的 mkdir 锁保证
-  exec sh "$MODDIR/auto_bypass.sh"
+  # 开机是新的生命周期，清掉上次遗留的「手动停止」标记，确保守护正常拉起
+  rm -f "$MODDIR/.stop" 2>/dev/null
+
+  # 交给看护：它负责拉起守护、并在守护意外退出后自动重启
+  exec sh "$MODDIR/supervise.sh"
 ) &

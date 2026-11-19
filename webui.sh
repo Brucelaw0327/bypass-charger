@@ -33,7 +33,7 @@ NODE_CACHE="$MODULE_DIR/node.path"
 find_node() {
   # 1. 缓存路径仍有效就直接用
   if [ -f "$NODE_CACHE" ]; then
-    _c=$(cat "$NODE_CACHE" 2>/dev/null)
+    _c=""; read -r _c 2>/dev/null < "$NODE_CACHE"
     if [ -n "$_c" ] && [ -e "$_c" ]; then
       echo "$_c"; return 0
     fi
@@ -195,6 +195,41 @@ set_key() {
   fi
 }
 
+# 看护是否存活（认 /proc/<pid>/cmdline，防 pid 复用误判）
+supervisor_alive() {
+  [ -f "$MODULE_DIR/.supervise.lock/pid" ] || return 1
+  _sp=""; read -r _sp 2>/dev/null < "$MODULE_DIR/.supervise.lock/pid"
+  [ -n "$_sp" ] || return 1
+  [ -r "/proc/$_sp/cmdline" ] || return 1
+  case "$(tr '\0' ' ' < "/proc/$_sp/cmdline" 2>/dev/null)" in
+    *supervise.sh*) return 0 ;;
+  esac
+  return 1
+}
+
+# 递归杀掉整棵进程树（watch.sh 是 logcat 管道的父进程，只杀主进程会留孤儿）
+kill_tree() {
+  for _c in $(pgrep -P "$1" 2>/dev/null); do
+    kill_tree "$_c"
+  done
+  kill -9 "$1" 2>/dev/null
+}
+
+# 停掉插拔监听器（按锁文件 pid，校验 cmdline 防 pid 复用）
+kill_watch() {
+  _wl="/data/adb/bypass_charger/.watch.lock"
+  _wp=""; [ -f "$_wl/pid" ] && { _wp=""; read -r _wp 2>/dev/null < "$_wl/pid"; }
+  case "$_wp" in
+    ''|*[!0-9]*) ;;
+    *)
+      case "$(tr '\0' ' ' < "/proc/$_wp/cmdline" 2>/dev/null)" in
+        *watch.sh*) kill_tree "$_wp" ;;
+      esac
+      ;;
+  esac
+  rm -rf "$_wl" 2>/dev/null
+}
+
 case "$1" in
   status)
     MYUID=$(id -u 2>/dev/null)
@@ -213,22 +248,26 @@ case "$1" in
     VER=$(sed -n 's/^version=//p' "$MODULE_DIR/module.prop" 2>/dev/null)
     [ -z "$VER" ] && VER="?"
 
-    NODE_VAL=$(cat "$NODE" 2>/dev/null);      [ -z "$NODE_VAL" ] && NODE_VAL=-1
-    CAP=$(cat "$CAP_FILE" 2>/dev/null);       [ -z "$CAP" ] && CAP=0
-    PST=$(cat "$STAT_FILE" 2>/dev/null);      [ -z "$PST" ] && PST=unknown
-    CUR=$(cat "$CUR_FILE" 2>/dev/null);       [ -z "$CUR" ] && CUR=0
-    TMP=$(cat "$TEMP_FILE" 2>/dev/null);      [ -z "$TMP" ] && TMP=0
+    # 先清空再 read：sysfs 末行若无换行符，read 赋值成功却返回非 0，
+    # 用 `read ... || x=""` 会把读到的值清空（曾导致状态显示为 0/unknown）。
+    NODE_VAL=""; read -r NODE_VAL 2>/dev/null < "$NODE";      [ -z "$NODE_VAL" ] && NODE_VAL=-1
+    CAP="";      read -r CAP 2>/dev/null < "$CAP_FILE";       [ -z "$CAP" ] && CAP=0
+    PST="";      read -r PST 2>/dev/null < "$STAT_FILE";      [ -z "$PST" ] && PST=unknown
+    CUR="";      read -r CUR 2>/dev/null < "$CUR_FILE";       [ -z "$CUR" ] && CUR=0
+    TMP="";      read -r TMP 2>/dev/null < "$TEMP_FILE";      [ -z "$TMP" ] && TMP=0
 
     # 旁路生效判定（权威信号，前端直接用它显示「旁路中」，不再靠充电状态/电流启发式）：
     #   精确模式：插电 且 soc_limit < 100（充电上限被压低 = 已停止充电）
     #   兼容模式：插电 且 smart_night == 1
     BYPASS=0
     _pw=0
-    [ "$(cat /sys/class/power_supply/usb/online 2>/dev/null)" = "1" ] && _pw=1
-    [ "$(cat /sys/class/power_supply/wireless/online 2>/dev/null)" = "1" ] && _pw=1
+    _u=""; read -r _u 2>/dev/null < /sys/class/power_supply/usb/online
+    [ "$_u" = "1" ] && _pw=1
+    _w=""; read -r _w 2>/dev/null < /sys/class/power_supply/wireless/online
+    [ "$_w" = "1" ] && _pw=1
     if [ "$_pw" = "1" ]; then
       if [ "$MODE" = "precise" ]; then
-        _sl=$(cat "${NODE%/*}/soc_limit" 2>/dev/null)
+        _sl=""; read -r _sl 2>/dev/null < "${NODE%/*}/soc_limit"
         case "$_sl" in ''|*[!0-9]*) _sl=100 ;; esac
         [ "$_sl" -lt 100 ] && BYPASS=1
       elif [ "$NODE_VAL" = "1" ]; then
@@ -236,7 +275,7 @@ case "$1" in
       fi
     fi
 
-    PID=$(cat "$PID_FILE" 2>/dev/null)
+    PID=""; read -r PID 2>/dev/null < "$PID_FILE"
     if [ -n "$PID" ] && [ -d "/proc/$PID" ]; then
       ALIVE=1
     else
@@ -285,7 +324,7 @@ case "$1" in
     _n=$(wc -l < "$_wl" 2>/dev/null)
     [ -n "$_n" ] && [ "$_n" -gt 300 ] && tail -150 "$_wl" > "$_wl.tmp" 2>/dev/null && mv "$_wl.tmp" "$_wl" 2>/dev/null
     # 通知守护进程立刻重新裁决，不必等满一个巡检周期
-    _dpid=$(cat "$PID_FILE" 2>/dev/null)
+    _dpid=""; read -r _dpid 2>/dev/null < "$PID_FILE"
     [ -n "$_dpid" ] && kill -USR1 "$_dpid" 2>/dev/null
     echo "$_r"
     ;;
@@ -293,7 +332,7 @@ case "$1" in
   wake)
     # WebUI 打开时调用：唤醒处于长睡的守护进程，立刻裁决一次并刷新状态。
     # status 本身即时读 sysfs，但旁路开关的裁决由守护进程负责，需要唤醒它。
-    _dpid=$(cat "$PID_FILE" 2>/dev/null)
+    _dpid=""; read -r _dpid 2>/dev/null < "$PID_FILE"
     if [ -n "$_dpid" ] && [ -d "/proc/$_dpid" ]; then
       kill -USR1 "$_dpid" 2>/dev/null
       echo "OK=woken"
@@ -303,18 +342,21 @@ case "$1" in
     ;;
 
   start)
-    # 手动拉起守护进程（配置里 ENABLED 保持原样）
-    if [ -n "$(cat "$PID_FILE" 2>/dev/null)" ] && [ -d "/proc/$(cat "$PID_FILE" 2>/dev/null)" ] 2>/dev/null; then
+    # 手动拉起守护（配置里 ENABLED 保持原样）。清掉停止标记，交给看护管理。
+    rm -f "$MODULE_DIR/.stop" 2>/dev/null
+    if supervisor_alive; then
       echo "OK=already_running"
     else
-      ( sh "$MODULE_DIR/auto_bypass.sh" >/dev/null 2>&1 & )
-      sleep 1
+      ( sh "$MODULE_DIR/supervise.sh" >/dev/null 2>&1 & )
+      sleep 2
       echo "OK=started"
     fi
     ;;
 
   stop)
-    PID=$(cat "$PID_FILE" 2>/dev/null)
+    # 写停止标记让看护不再拉起，再杀守护走 cleanup 恢复充电
+    : > "$MODULE_DIR/.stop" 2>/dev/null
+    PID=""; read -r PID 2>/dev/null < "$PID_FILE"
     if [ -n "$PID" ]; then
       kill "$PID" 2>/dev/null          # TERM：让守护进程走 cleanup 自己释放锁
       i=0
@@ -325,6 +367,14 @@ case "$1" in
       [ -d "/proc/$PID" ] && kill -9 "$PID" 2>/dev/null
       sleep 0.5
     fi
+    # 停看护（它可能正处在退避长睡里，不杀的话 stop 看着要等很久才生效）
+    if supervisor_alive; then
+      _sp=""; read -r _sp 2>/dev/null < "$MODULE_DIR/.supervise.lock/pid"
+      [ -n "$_sp" ] && kill_tree "$_sp"
+      rm -rf "$MODULE_DIR/.supervise.lock" 2>/dev/null
+    fi
+    # 停插拔监听器（含 logcat 子进程）
+    kill_watch
     # 进程确认退出后再兜底清理，避免误删新实例刚拿到的锁
     NODE=$(find_node)
     if [ -n "$NODE" ]; then

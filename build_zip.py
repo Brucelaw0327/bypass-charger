@@ -35,6 +35,8 @@ FILES = [
     ("module.prop",        ["module.prop"]),
     ("customize.sh",       ["customize.sh"]),
     ("service.sh",         ["service.sh"]),
+    ("supervise.sh",       ["supervise.sh"]),
+    ("watch.sh",           ["watch.sh"]),
     ("auto_bypass.sh",     ["auto_bypass.sh"]),
     ("webui.sh",           ["webui.sh"]),
     ("uninstall.sh",       ["uninstall.sh"]),

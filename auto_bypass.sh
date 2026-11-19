@@ -60,7 +60,7 @@ NODE_CACHE="$MODULE_DIR/node.path"
 find_node() {
   # 1. 缓存路径仍有效就直接用（避免每次轮询都做搜索）
   if [ -f "$NODE_CACHE" ]; then
-    _c=$(cat "$NODE_CACHE" 2>/dev/null)
+    _c=""; read -r _c 2>/dev/null < "$NODE_CACHE"
     if [ -n "$_c" ] && [ -e "$_c" ]; then
       echo "$_c"; return 0
     fi
@@ -213,11 +213,11 @@ secs_until() {
 restore_charge() {
   # 精确模式：放开充电上限
   if [ -n "$SOC_LIMIT_FILE" ]; then
-    _cl=$(cat "$SOC_LIMIT_FILE" 2>/dev/null)
+    _cl=""; read -r _cl 2>/dev/null < "$SOC_LIMIT_FILE"
     [ "$_cl" != "100" ] && write_node "$SOC_LIMIT_FILE" 100
   fi
   # 兼容模式：清掉夜间充电（旁路）标记；精确模式也一并清，防止残留
-  _c=$(cat "$CONTROL_FILE" 2>/dev/null)
+  _c=""; read -r _c 2>/dev/null < "$CONTROL_FILE"
   [ "$_c" != "0" ] && write_node "$CONTROL_FILE" 0
 }
 
@@ -310,7 +310,7 @@ while :; do
     continue
   fi
 
-  cur=$(cat "$CONTROL_FILE" 2>/dev/null)
+  cur=""; read -r cur 2>/dev/null < "$CONTROL_FILE"
 
   # ---------- 模块关闭 → 恢复充电后睡长觉 ----------
   if [ "$ENABLED" != "1" ]; then
@@ -325,19 +325,24 @@ while :; do
     continue
   fi
 
-  cap=$(tr -cd '0-9' < "$CAP_FILE" 2>/dev/null)
+  # 先清空再 read：sysfs 若末行没有换行符，read 会赋值成功但返回非 0，
+  # 用 `read ... || x=""` 会把刚读到的值清空（曾导致电量被当成读不到而整轮跳过）。
+  cap=""; read -r cap 2>/dev/null < "$CAP_FILE"
+  case "$cap" in ''|*[!0-9]*) cap="" ;; esac
   if [ -z "$cap" ]; then
     nap "$idle"
     continue
   fi
 
-  st=$(cat "$STAT_FILE" 2>/dev/null)
+  st=""; read -r st 2>/dev/null < "$STAT_FILE"
 
   # ---------- 未插电 → 清标记后睡长觉 ----------
   # 拔掉充电器后必须把状态清掉，否则下次插电会卡在滞回死区里一直不充电。
   powered=0
-  [ "$(cat "$USB_ONLINE" 2>/dev/null)" = "1" ] && powered=1
-  [ "$(cat "$WL_ONLINE" 2>/dev/null)" = "1" ] && powered=1
+  _u=""; read -r _u 2>/dev/null < "$USB_ONLINE"
+  [ "$_u" = "1" ] && powered=1
+  _w=""; read -r _w 2>/dev/null < "$WL_ONLINE"
+  [ "$_w" = "1" ] && powered=1
 
   if [ "$powered" = "0" ]; then
     restore_charge
@@ -354,6 +359,15 @@ while :; do
 
   # 进入正常巡检，清掉空闲标记
   LAST_IDLE=""
+
+  # 自适应巡检间隔：只在"还差 1~3% 就到停止阈值"时用快档（CHECK_INTERVAL/10，最小 3 秒），
+  # 保证精确停充不冲过头；其余（远处充电中 / 已旁路）都用 CHECK_INTERVAL，避免白白唤醒。
+  IV=$CHECK_INTERVAL
+  _gap=$(( ENABLE_THRESHOLD - cap ))
+  if [ "$_gap" -gt 0 ] 2>/dev/null && [ "$_gap" -le 3 ] 2>/dev/null; then
+    IV=$(( CHECK_INTERVAL / 10 ))
+    [ "$IV" -lt 3 ] && IV=3
+  fi
 
   # ---------- 厂商下限 80%（仅限 smart_night 模式）----------
   # smart_night 不是"立刻停止充电"的开关，而是"开启厂商夜间充电模式"的开关。
@@ -386,7 +400,7 @@ while :; do
     # 反而把 soc_limit 抢回去。
     [ "$cur" != "0" ] && write_node "$CONTROL_FILE" 0
 
-    cur_limit=$(cat "$SOC_LIMIT_FILE" 2>/dev/null)
+    cur_limit=""; read -r cur_limit 2>/dev/null < "$SOC_LIMIT_FILE"
     case "$cur_limit" in ''|*[!0-9]*) cur_limit=100 ;; esac
 
     if [ "$ENABLE_THRESHOLD" != "$LAST_EN" ] || [ "$DISABLE_THRESHOLD" != "$LAST_DI" ]; then
@@ -420,7 +434,7 @@ while :; do
       fi
     fi
 
-    nap
+    nap "$IV"
     continue
   fi
 
@@ -455,5 +469,5 @@ while :; do
     fi
   fi
 
-  nap
+  nap "$IV"
 done
