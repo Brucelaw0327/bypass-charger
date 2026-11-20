@@ -266,7 +266,15 @@ case "$1" in
         case "$_sl" in ''|*[!0-9]*) _sl=100 ;; esac
         [ "$_sl" -lt 100 ] && BYPASS=1
       elif [ "$NODE_VAL" = "1" ]; then
-        BYPASS=1
+        # 兼容模式：标记为 1 还不够。厂商会无视这个标记自行恢复充电（平板早上充满到 100%），
+        # 所以还要看是否真的在充电：充电中且电流 > 0.5A 就不算旁路，否则徽章会骗人。
+        _ac=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
+        case "$_ac" in ''|*[!0-9]*) _ac=0 ;; esac
+        if [ "$PST" = "Charging" ] && [ "$_ac" -gt 500000 ] 2>/dev/null; then
+          BYPASS=0
+        else
+          BYPASS=1
+        fi
       fi
     fi
 

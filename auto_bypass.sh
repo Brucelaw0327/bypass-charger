@@ -28,6 +28,8 @@ PID_FILE="$MODULE_DIR/daemon.pid"
 LOG_FILE="$MODULE_DIR/bypass.log"
 CAP_FILE="/sys/class/power_supply/battery/capacity"
 STAT_FILE="/sys/class/power_supply/battery/status"
+# 电流（微安，负值=在充电）。兼容模式判断「厂商是否无视旁路标记仍在充」要用
+CUR_FILE="/sys/class/power_supply/battery/current_now"
 USB_ONLINE="/sys/class/power_supply/usb/online"
 WL_ONLINE="/sys/class/power_supply/wireless/online"
 # 空闲（未插电 / 模块关闭）时的巡检间隔，比正常巡检更长以省电。
@@ -287,6 +289,10 @@ LAST_DI=""
 LAST_WARN_EN=""
 # 记录当前空闲状态（schedule/disabled/unplugged/空），避免长睡期间重复打日志
 LAST_IDLE=""
+# 兼容模式「重新施压」状态：厂商会无视 smart_night 自行恢复充电（实测平板早上 06:00 充满），
+# 标记仍是 1，模块按「值不相等才写」的逻辑就不会再动作，需要主动重写一次逼它重新裁决
+REARM_TRIES=0
+REARM_NEXT=0
 
 while :; do
   # 模块被 KernelSU 禁用则退出
@@ -501,6 +507,36 @@ while :; do
     else
       lge "写入失败: $CONTROL_FILE"
     fi
+  fi
+
+  # ---------- 厂商无视旁路标记时「重新施压」 ----------
+  # smart_night / night_charging 只是「请求」，不是硬闸。实测平板：夜里 80% 停住了，
+  # 早上厂商按自己的计划恢复充电一路到 100%，而标记仍是 1 —— 模块按「值不相等才写」
+  # 的逻辑就不会再动作。这里检测「本该旁路 + 标记已置 1 + 确实在大电流充电」，
+  # 把标记 0→1 重写一次逼厂商重新裁决。带冷却（首次 10 分钟，3 次后 30 分钟）。
+  _charging_now=0
+  if [ "$desired" = "1" ] && [ "$cur" = "1" ] && [ "$st" = "Charging" ]; then
+    _cma=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
+    case "$_cma" in ''|*[!0-9]*) _cma=0 ;; esac
+    [ "$_cma" -gt 500000 ] 2>/dev/null && _charging_now=1
+  fi
+
+  if [ "$_charging_now" = "1" ]; then
+    _now=$(date +%s)
+    if [ "$_now" -ge "$REARM_NEXT" ]; then
+      REARM_TRIES=$((REARM_TRIES + 1))
+      _cd=600
+      [ "$REARM_TRIES" -gt 3 ] && _cd=1800
+      REARM_NEXT=$((_now + _cd))
+      lgw "旁路标记=1 但电流 $((_cma / 1000))mA 仍在充电（第 ${REARM_TRIES} 次），重新施压"
+      write_node "$CONTROL_FILE" 0
+      sleep 1
+      write_node "$CONTROL_FILE" 1
+    fi
+  else
+    # 不在大电流充电（满电涓流 / 已停 / 未插电）→ 计数归零，下次从 10 分钟重新算
+    REARM_TRIES=0
+    REARM_NEXT=0
   fi
 
   nap "$IV"
