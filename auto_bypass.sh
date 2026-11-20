@@ -289,8 +289,11 @@ LAST_DI=""
 LAST_WARN_EN=""
 # 记录当前空闲状态（schedule/disabled/unplugged/空），避免长睡期间重复打日志
 LAST_IDLE=""
-# 兼容模式「厂商无视标记」的诊断日志冷却：记录下一次允许打印的时间戳
-WARN_NEXT=0
+# 兼容模式「写入后验证」状态：
+# 插上电/刚开机时写的 smart_night=1 可能被厂商吞掉（实测 2026-11-21：04:04 写 1 无效，
+# 04:08 再写就生效），所以写完要验证是否真的停充，没停就重试几次。
+VERIFY_LEFT=0
+VERIFY_AT=0
 
 while :; do
   # 模块被 KernelSU 禁用则退出
@@ -499,32 +502,42 @@ while :; do
     if write_node "$CONTROL_FILE" "$desired"; then
       if [ "$desired" = "1" ]; then
         lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 开启旁路 [$st]"
+        # 写入后 20 秒验证是否真的停充，没停就重试（厂商可能吞掉刚插电时的这次写入）
+        VERIFY_LEFT=3
+        VERIFY_AT=$(( $(date +%s) + 20 ))
       else
         lg "电量 ${cap}%（停止 ${ENABLE_THRESHOLD}% / 恢复 ${DISABLE_THRESHOLD}%）-> 恢复充电 [$st]"
+        VERIFY_LEFT=0
       fi
     else
       lge "写入失败: $CONTROL_FILE"
     fi
   fi
 
-  # ---------- 诊断：厂商无视旁路标记 ----------
-  # smart_night / night_charging 只是「请求」，执行权在厂商。
-  # 实测（2026-11-21 03:30，平板）：标记为 1 时厂商仍以 5A 充电，手动重写 1 也无效，
-  # 所以这里**只记录不干预** —— 曾经实现过「0→1 重新施压」，真机证明拦不住，
-  # 还会每 10 分钟往节点写一次，反而增加无谓的干扰，已移除。
-  # 日志每 30 分钟最多一条，用于判断厂商到底什么时候无视标记。
-  if [ "$desired" = "1" ] && [ "$cur" = "1" ] && [ "$st" = "Charging" ]; then
-    _cma=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
-    case "$_cma" in ''|*[!0-9]*) _cma=0 ;; esac
-    if [ "$_cma" -gt 500000 ] 2>/dev/null; then
-      _now=$(date +%s)
-      if [ "$_now" -ge "$WARN_NEXT" ]; then
-        WARN_NEXT=$((_now + 1800))
-        lgw "厂商无视旁路标记：电流 $((_cma / 1000))mA 仍在充电（仅记录，不干预）"
+  # ---------- 写入后验证：没停成就重写 ----------
+  # 厂商对 smart_night 的响应有延迟（实测 2~10 秒），而且刚开机/刚插电时可能整条丢掉。
+  # 写入后给 20 秒观察期，若仍在 >0.5A 充电就重写一次（最多 3 次，间隔 20 秒），
+  # 之后不再折腾，只记一条警告。
+  if [ "$desired" = "1" ] && [ "$cur" = "1" ] && [ "$VERIFY_LEFT" -gt 0 ]; then
+    _now=$(date +%s)
+    if [ "$_now" -ge "$VERIFY_AT" ]; then
+      _cma=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
+      case "$_cma" in ''|*[!0-9]*) _cma=0 ;; esac
+      if [ "$st" = "Charging" ] && [ "$_cma" -gt 500000 ] 2>/dev/null; then
+        VERIFY_LEFT=$((VERIFY_LEFT - 1))
+        VERIFY_AT=$((_now + 20))
+        if [ "$VERIFY_LEFT" -gt 0 ]; then
+          lgw "写入旁路后仍在充电（$((_cma / 1000))mA），重试写入（剩 ${VERIFY_LEFT} 次）"
+        else
+          lgw "多次写入旁路后仍在充电（$((_cma / 1000))mA），暂停重试（下次插拔/改配置再试）"
+        fi
+        write_node "$CONTROL_FILE" 1
+      else
+        VERIFY_LEFT=0        # 已经停充，验证通过
       fi
     fi
-  else
-    WARN_NEXT=0
+  elif [ "$desired" != "1" ] || [ "$cur" != "1" ]; then
+    VERIFY_LEFT=0
   fi
 
   nap "$IV"
