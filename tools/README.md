@@ -25,3 +25,16 @@ adb shell "su -c 'sh /data/local/tmp/reset.sh'"
 
 **刻意不碰 `charge_control_limit` / `input_suspend`**：前者在部分 MTK 机型（如 Redmi K50 Pro）
 充电中写入会直接死机重启，后者写错会断充，两者都不适合脚本批量复位。
+
+## probe_charge_nodes.sh —— 新机型充电节点探测（只读）
+
+判断一台新机型支持哪种充电控制（精确模式 / 兼容模式 / 不支持），**只读，不写任何节点**。
+适合让酷友在自己电脑上跑一遍、把输出发回来做适配。
+
+```bash
+adb push tools/probe_charge_nodes.sh /data/local/tmp/
+adb shell "su -c 'sh /data/local/tmp/probe_charge_nodes.sh'"
+```
+
+输出包含：机型/芯片、电池现状、精确模式候选节点（`soc_limit` / `charge_control_limit` 等）、
+兼容模式候选（`smart_night` / `night_charging`）、厂商私有节点、全局搜索。
