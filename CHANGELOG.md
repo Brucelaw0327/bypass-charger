@@ -1,5 +1,13 @@
 # 更新日志
 
+## v10.4.0
+
+- 精简为**红米 K60 Ultra 专用**（corot / mt6985），删除多机型分支：`soc_limit` 精确模式、`smart_night`、`qcom-battery` 路径、节点自动探测与兜底 `find`
+- 控制节点固定为 `/sys/class/power_supply/battery/constant_charge_current`：写 0 停充，写回原限流值恢复
+- 限流原值记录到 `resume.val`，卸载 / 停用 / 守护退出 / 拔电时自动写回
+- 删除 80% 阈值下限（那是厂商夜间充电的限制，本地自己控制后用不到）
+- README 重写为单机型说明
+
 ## v10.3.9
 
 - 修复：红米 K60 Ultra（mt6985）上 `night_charging` 是空壳 —— 写入后驱动 dmesg 恒报 `night_chg_en=0`、电池电流纹丝不动，v10.3.8 的兼容模式在该机实际不生效

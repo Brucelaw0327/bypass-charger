@@ -28,44 +28,9 @@ STAT_FILE="/sys/class/power_supply/battery/status"
 CUR_FILE="/sys/class/power_supply/battery/current_now"
 TEMP_FILE="/sys/class/power_supply/battery/temp"
 
-NODE_CACHE="$MODULE_DIR/node.path"
-
 find_node() {
-  # 1. 缓存路径仍有效就直接用
-  if [ -f "$NODE_CACHE" ]; then
-    _c=""; read -r _c 2>/dev/null < "$NODE_CACHE"
-    if [ -n "$_c" ] && [ -e "$_c" ]; then
-      echo "$_c"; return 0
-    fi
-  fi
-
-  # 2. 已知路径 + 通配（各机型 sysfs 层级不同；MTK 机型节点在 power_supply 下）
-  for _p in \
-    /sys/devices/platform/smart_charge/smart_night \
-    /sys/devices/platform/*/smart_night \
-    /sys/devices/platform/*/*/smart_night \
-    /sys/class/power_supply/*/smart_night \
-    /sys/class/power_supply/*/night_charging \
-    /sys/class/qcom-battery/night_charging
-  do
-    for _f in $_p; do
-      if [ -e "$_f" ]; then
-        echo "$_f" > "$NODE_CACHE" 2>/dev/null
-        chmod 644 "$NODE_CACHE" 2>/dev/null
-        echo "$_f"; return 0
-      fi
-    done
-  done
-
-  # 3. 兜底全盘搜一次（smart_night 或 night_charging 两种节点名）
-  _f=$(find /sys/devices -maxdepth 10 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
-  if [ -n "$_f" ]; then
-    echo "$_f" > "$NODE_CACHE" 2>/dev/null
-    chmod 644 "$NODE_CACHE" 2>/dev/null
-    echo "$_f"; return 0
-  fi
-
-  return 1
+  # 仅适配红米 K60 Ultra（corot / mt6985）：真正的控制节点是 constant_charge_current
+  echo "/sys/class/power_supply/battery/constant_charge_current"
 }
 
 # ------------------------------------------------------------
@@ -236,9 +201,8 @@ case "$1" in
     NODE=$(find_node)
     [ -z "$NODE" ] && SUP=0 || SUP=1
 
-    # 有 soc_limit 走精确模式（任意阈值），否则退回夜间充电模式（最低 80%）
-    MODE=compat
-    if [ -n "$NODE" ] && [ -e "${NODE%/*}/soc_limit" ]; then MODE=precise; fi
+    # 本机只有一种模式：写 constant_charge_current（0=停充）
+    MODE=custom
 
     # 版本号从 module.prop 动态读取，避免前端硬编码漏更新
     VER=$(sed -n 's/^version=//p' "$MODULE_DIR/module.prop" 2>/dev/null)
@@ -252,30 +216,16 @@ case "$1" in
     CUR="";      read -r CUR 2>/dev/null < "$CUR_FILE";       [ -z "$CUR" ] && CUR=0
     TMP="";      read -r TMP 2>/dev/null < "$TEMP_FILE";      [ -z "$TMP" ] && TMP=0
 
-    # 旁路生效判定（权威信号，前端直接用它显示「旁路中」，不再靠充电状态/电流启发式）：
-    #   精确模式：插电 且 soc_limit < 100（充电上限被压低 = 已停止充电）
-    #   兼容模式：插电 且 smart_night == 1
+    # 旁路生效判定：插着电 且 constant_charge_current 被压到 0（且确实没有大电流在充）
     BYPASS=0
-    _pw=0
     _u=""; read -r _u 2>/dev/null < /sys/class/power_supply/usb/online
-    [ "$_u" = "1" ] && _pw=1
-    _w=""; read -r _w 2>/dev/null < /sys/class/power_supply/wireless/online
-    [ "$_w" = "1" ] && _pw=1
-    if [ "$_pw" = "1" ]; then
-      if [ "$MODE" = "precise" ]; then
-        _sl=""; read -r _sl 2>/dev/null < "${NODE%/*}/soc_limit"
-        case "$_sl" in ''|*[!0-9]*) _sl=100 ;; esac
-        [ "$_sl" -lt 100 ] && BYPASS=1
-      elif [ "$NODE_VAL" = "1" ]; then
-        # 兼容模式：标记为 1 还不够。厂商会无视这个标记自行恢复充电（平板早上充满到 100%），
-        # 所以还要看是否真的在充电：充电中且电流 > 0.5A 就不算旁路，否则徽章会骗人。
-        _ac=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
-        case "$_ac" in ''|*[!0-9]*) _ac=0 ;; esac
-        if [ "$PST" = "Charging" ] && [ "$_ac" -gt 500000 ] 2>/dev/null; then
-          BYPASS=0
-        else
-          BYPASS=1
-        fi
+    if [ "$_u" = "1" ] && [ "$NODE_VAL" = "0" ]; then
+      _ac=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
+      case "$_ac" in ''|*[!0-9]*) _ac=0 ;; esac
+      if [ "$PST" = "Charging" ] && [ "$_ac" -gt 500000 ] 2>/dev/null; then
+        BYPASS=0
+      else
+        BYPASS=1
       fi
     fi
 
@@ -382,19 +332,9 @@ case "$1" in
     # 进程确认退出后再兜底清理，避免误删新实例刚拿到的锁
     NODE=$(find_node)
     if [ -n "$NODE" ]; then
-      write_node "$NODE" 0
-      # 精确模式：放开 soc_limit，避免上限残留导致不充电
-      _sd=${NODE%/*}
-      [ -e "$_sd/soc_limit" ] && write_node "$_sd/soc_limit" 100
-      # MTK（mt6985）：停用后必须放开 constant_charge_current，否则充不进电
-      if [ "$(getprop ro.board.platform 2>/dev/null)" = "mt6985" ]; then
-        _aux="$_sd/constant_charge_current"
-        if [ -e "$_aux" ]; then
-          _av=$(grep -m1 '^ORIG_AUX_VAL=' /data/adb/bypass_charger/orig.env 2>/dev/null | cut -d= -f2-)
-          case "$_av" in ''|0|*[!0-9]*) _av=22000000 ;; esac
-          write_node "$_aux" "$_av"
-        fi
-      fi
+      _rv=""; read -r _rv 2>/dev/null < "$MODULE_DIR/resume.val"
+      case "$_rv" in ''|0|*[!0-9]*) _rv=22000000 ;; esac
+      write_node "$NODE" "$_rv"
     fi
     echo "OK=stopped"
     ;;

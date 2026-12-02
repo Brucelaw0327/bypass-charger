@@ -10,7 +10,7 @@
 # 叫醒方式：直接杀掉守护 nap 里的 sleep 子进程，wait 立刻返回、守护马上跑一轮
 # （mksh 在 wait 子进程时用 sigsuspend，发信号会被屏蔽，故不靠信号）。
 # 只杀 cmdline 含 sleep 的子进程：守护写节点时也会 fork 子 shell，
-# 误杀正在写 soc_limit 的子 shell 可能写一半，风险很大。
+# 误杀正在写充电节点的子 shell 可能写一半，风险很大。
 
 MODDIR=${0%/*}
 DATA_DIR=${DATA_DIR_OVERRIDE:-/data/adb/bypass_charger}

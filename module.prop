@@ -1,7 +1,7 @@
 # File: module.prop
 id=bypass_charger
-name=自动旁路供电
-version=v10.3.9
-versionCode=139
+name=自动旁路供电（K60 Ultra）
+version=v10.4.0
+versionCode=140
 author=爱哭的小女孩龍（酷安）· 原作 柳下惠77
-description=利用厂商充电机制实现旁路供电，适配 MIUI 14 ~ HyperOS 4（含天玑 9200+ / mt6985 等 MTK 机型）。搭载第五代骁龙8至尊版（SM8850）等新平台可精确控制 1-100% 充电上限，其余机型最低 80%。支持 KsuWebUI 图形控制与定时旁路。原作者：酷安@柳下惠77（原版 v9.9）；本版由 爱哭的小女孩龍（酷安）重构。项目主页：github.com/QiZhi-yi/bypass-charger
+description=仅适配红米 K60 Ultra（corot / mt6985）：写 constant_charge_current 停充，到设定电量后由适配器直供、电池不充不放。默认 80% 停 / 75% 恢复，支持 KsuWebUI。基于 QiZhi-yi/bypass-charger v10.3.7 精简。

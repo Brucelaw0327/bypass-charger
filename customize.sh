@@ -27,74 +27,23 @@ done
 _print "──────────────────────────────"
 _print "自动旁路供电 · 机型适配检测"
 
-NODE=""
-for _p in \
-  /sys/devices/platform/smart_charge/smart_night \
-  /sys/devices/platform/*/smart_night \
-  /sys/devices/platform/*/*/smart_night \
-  /sys/class/power_supply/*/smart_night \
-  /sys/class/power_supply/*/night_charging \
-  /sys/class/qcom-battery/night_charging
-do
-  for _f in $_p; do
-    [ -e "$_f" ] && { NODE="$_f"; break 2; }
-  done
-done
-[ -z "$NODE" ] && NODE=$(find /sys/devices -maxdepth 10 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
-
-if [ -z "$NODE" ]; then
-  _print "✗ 未找到 smart_night / night_charging 节点，本机型可能不支持"
-  _print "  手动确认：su -c 'find /sys/devices -maxdepth 10 -name night_charging'"
+# 仅适配红米 K60 Ultra（corot / mt6985）
+NODE=/sys/class/power_supply/battery/constant_charge_current
+if [ ! -e "$NODE" ]; then
+  _print "✗ 未找到 $NODE"
+  _print "  本模块仅适配红米 K60 Ultra（corot / mt6985）"
 else
   _print "✓ 控制节点：$NODE"
-  _d=$(dirname "$NODE")
-  if [ -e "$_d/soc_limit" ]; then
-    _print "✓ 检测到 soc_limit → 【精确模式】"
-    _print "  充电阈值 1-100% 全部可用"
-  else
-    _print "✓ 未检测到 soc_limit → 【兼容模式】"
-    _print "  充电阈值最低 80%（厂商夜间充电上限）"
-    case "$NODE" in
-      *night_charging) _print "  控制节点为 night_charging（MTK / 老 MIUI 机型）" ;;
-    esac
-  fi
+  _print "  停充写 0，恢复写回原限流值"
 fi
 
-# ---------- 保存节点原始值/权限，供卸载时还原 ----------
-# 只在首次安装时记录一次（更新时已存在则跳过），确保记录的是系统出厂默认值，
-# 而不是模块自己写进去的值。
-DATA_DIR=/data/adb/bypass_charger
-ORIG_ENV="$DATA_DIR/orig.env"
-if [ -n "$NODE" ] && [ ! -f "$ORIG_ENV" ]; then
-  mkdir -p "$DATA_DIR" 2>/dev/null
+# ---------- 保存限流原值，供恢复充电时写回 ----------
+if [ -n "$NODE" ] && [ -e "$NODE" ]; then
   _val=$(cat "$NODE" 2>/dev/null)
-  _mode=$(stat -c '%a' "$NODE" 2>/dev/null)
-  [ -z "$_val" ] && _val=0
-  [ -z "$_mode" ] && _mode=644
-  # 精确模式还要记录 soc_limit 原始值，卸载时一并还原
-  _soc_dir=$(dirname "$NODE")
-  if [ -e "$_soc_dir/soc_limit" ]; then
-    _soc_file="$_soc_dir/soc_limit"
-    _soc_val=$(cat "$_soc_file" 2>/dev/null)
-    printf 'ORIG_NODE=%s\nORIG_NIGHT_VAL=%s\nORIG_NIGHT_MODE=%s\nORIG_SOC_FILE=%s\nORIG_SOC_VAL=%s\n' \
-      "$NODE" "$_val" "$_mode" "$_soc_file" "$_soc_val" > "$ORIG_ENV" 2>/dev/null
-  else
-    printf 'ORIG_NODE=%s\nORIG_NIGHT_VAL=%s\nORIG_NIGHT_MODE=%s\n' \
-      "$NODE" "$_val" "$_mode" > "$ORIG_ENV" 2>/dev/null
-  fi
-  _print "✓ 已记录节点原始值，卸载时自动还原"
-fi
-
-# MTK（mt6985）：night_charging 是空壳，模块真正停充靠 constant_charge_current。
-# 单独记录它的原始值（老版本 orig.env 没有这两行，这里补上，供卸载还原）。
-if [ -n "$NODE" ] && [ "$(getprop ro.board.platform 2>/dev/null)" = "mt6985" ]; then
-  _aux_file="$(dirname "$NODE")/constant_charge_current"
-  if [ -e "$_aux_file" ] && ! grep -q '^ORIG_AUX_FILE=' "$ORIG_ENV" 2>/dev/null; then
-    _aux_val=$(cat "$_aux_file" 2>/dev/null)
-    case "$_aux_val" in ''|0|*[!0-9]*) _aux_val=22000000 ;; esac
-    printf 'ORIG_AUX_FILE=%s\nORIG_AUX_VAL=%s\n' "$_aux_file" "$_aux_val" >> "$ORIG_ENV" 2>/dev/null
-    _print "✓ MTK 辅助节点：$_aux_file（原始值 $_aux_val）"
-  fi
+  case "$_val" in ''|0|*[!0-9]*) _val=22000000 ;; esac
+  echo "$_val" > "$MODPATH/resume.val" 2>/dev/null
+  chmod 644 "$MODPATH/resume.val" 2>/dev/null
+  _print "✓ 已记录限流原值 $_val，卸载/停用时自动恢复"
 fi
 
 # ---------- 配置迁移到模块目录外（更新时不会被清空）----------

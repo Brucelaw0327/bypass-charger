@@ -456,7 +456,6 @@
   }
 
   /* ---------------- 渲染 ---------------- */
-  var lastMode = "";
   var lastVer = "";
   var dirty = { t1:false, t2:false, t3:false, sched:false };
 
@@ -524,26 +523,18 @@
       el("verTx").textContent = ver;
     }
 
-    var mode = s.MODE || "compat";
-    if (mode !== lastMode) {
-      lastMode = mode;
-      var floor = (mode === "precise") ? 1 : 80;
-      el("t1").min = floor;
-      el("t2").min = 1;
-      if (parseInt(el("t1").value, 10) < floor) el("t1").value = floor;
-      el("hint").innerHTML = (mode === "precise")
-        ? '恢复阈值需低于停止阈值，至少相差 5%；否则会在同一电量反复开关。<br>本机型支持 <b>精确模式</b>，停止阈值可设 1–100%。'
-        : '恢复阈值需低于停止阈值，至少相差 5%；否则会在同一电量反复开关。<br>本机型只能走厂商夜间充电（<b>兼容模式</b>），停止阈值最低 <b>80%</b>。';
-      var mb = el("modeBadge");
-      mb.textContent = (mode === "precise") ? "精确模式 · 可设 1-100%" : "兼容模式 · 可设 80-100%";
-      mb.style.display = "";
-    }
+    el("t1").min = 1;
+    el("t2").min = 1;
+    el("hint").innerHTML = '恢复阈值需低于停止阈值，至少相差 5%；否则会在同一电量反复开关。<br>本机直接压 <b>constant_charge_current</b> 停充，停止阈值可设 1–100%。';
+    var mb = el("modeBadge");
+    mb.textContent = "K60 Ultra 专用 · 可设 1-100%";
+    mb.style.display = "";
 
     // 主状态文案（旁路状态以后端 BYPASS 为准，不再靠充电状态/电流启发式猜）
     var st, sub, color;
     var cst = String(s.CHARGE_STATUS || "").toLowerCase();
     if (!supported) {
-      st = "机型不支持"; sub = "未找到夜间充电控制节点"; color = "var(--red)";
+      st = "机型不支持"; sub = "未找到 constant_charge_current 节点"; color = "var(--red)";
     } else if (!enabled) {
       st = "模块已停用"; sub = "当前按系统默认方式充电"; color = "#8d95a3";
     } else if (!effEnabled) {

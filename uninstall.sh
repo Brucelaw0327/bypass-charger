@@ -12,7 +12,6 @@ MODULE_DIR="$MODDIR"
 # 充电控制节点写操作的串行化锁（与守护进程共用，杜绝并发写死锁）
 . "$MODDIR/common.sh"
 DATA=/data/adb/bypass_charger
-ORIG_ENV="$DATA/orig.env"
 
 # 0. 先停看护与监听器（-9 立即生效，避免它们再把守护拉起）
 #    注意要杀整棵进程树：watch.sh 是 logcat 管道的父进程，只杀主进程会留下孤儿。
@@ -44,74 +43,23 @@ if [ -n "$PID" ]; then
   sleep 0.5
 fi
 
-# 2. 还原节点原始值 + 原始权限
-if [ -f "$ORIG_ENV" ]; then
-  NODE=$(grep -m1 '^ORIG_NODE=' "$ORIG_ENV" | cut -d= -f2-)
-  VAL=$(grep -m1 '^ORIG_NIGHT_VAL=' "$ORIG_ENV" | cut -d= -f2-)
-  MODE=$(grep -m1 '^ORIG_NIGHT_MODE=' "$ORIG_ENV" | cut -d= -f2-)
-  SOC_FILE=$(grep -m1 '^ORIG_SOC_FILE=' "$ORIG_ENV" | cut -d= -f2-)
-  SOC_VAL=$(grep -m1 '^ORIG_SOC_VAL=' "$ORIG_ENV" | cut -d= -f2-)
-  [ -z "$VAL" ] && VAL=0
-  [ -z "$MODE" ] && MODE=644
-  if [ -n "$NODE" ] && [ -e "$NODE" ]; then
-    chmod 0660 "$NODE" 2>/dev/null
-    write_node "$NODE" "$VAL"
-    chmod "$MODE" "$NODE" 2>/dev/null
-    echo "- 已还原充电节点 $NODE = $VAL（权限 $MODE）"
-  else
-    echo "- 未找到控制节点，跳过还原"
-  fi
+# 2. 恢复充电：把 constant_charge_current 写回原值
+#    本机实际会写 0 停充，卸载时必须放开，否则设备永远充不进电。
+NODE=/sys/class/power_supply/battery/constant_charge_current
+RESUME=$(cat "$MODDIR/resume.val" 2>/dev/null)
+case "$RESUME" in ''|0|*[!0-9]*) RESUME=22000000 ;; esac
+if [ -e "$NODE" ]; then
+  chmod 0660 "$NODE" 2>/dev/null
+  write_node "$NODE" "$RESUME"
+  chmod 0660 "$NODE" 2>/dev/null
+  echo "- 已恢复 $NODE = $RESUME"
 else
-  NODE=""; SOC_FILE=""
-  # 无记录时兜底：把已知节点复位为 0
-  for n in \
-    /sys/class/power_supply/battery/night_charging \
-    /sys/class/qcom-battery/night_charging \
-    /sys/devices/platform/smart_charge/smart_night \
-    /sys/devices/platform/soc/soc:smart_charge/smart_night
-  do
-    [ -e "$n" ] && write_node "$n" 0 && NODE="$n"
-  done
-  echo "- 无原始记录，已按默认值复位充电节点"
+  echo "- 未找到 $NODE，跳过恢复"
 fi
 
-# 2.5 MTK（mt6985）辅助节点：constant_charge_current 被压到 0 后不放开就充不进电
-AUX_FILE=$(grep -m1 '^ORIG_AUX_FILE=' "$ORIG_ENV" 2>/dev/null | cut -d= -f2-)
-AUX_VAL=$(grep -m1 '^ORIG_AUX_VAL=' "$ORIG_ENV" 2>/dev/null | cut -d= -f2-)
-if [ -z "$AUX_FILE" ] && [ -n "$NODE" ] && [ "$(getprop ro.board.platform 2>/dev/null)" = "mt6985" ]; then
-  AUX_FILE="$(dirname "$NODE")/constant_charge_current"
-fi
-case "$AUX_VAL" in ''|0|*[!0-9]*) AUX_VAL=22000000 ;; esac
-if [ -n "$AUX_FILE" ] && [ -e "$AUX_FILE" ]; then
-  write_node "$AUX_FILE" "$AUX_VAL"
-  echo "- 已恢复 MTK 限流节点 $AUX_FILE = $AUX_VAL"
-fi
-
-# 3. 精确模式：无论有无 orig.env 记录，都必须复位 soc_limit。
-# 老版本 orig.env 没有 ORIG_SOC_FILE，只走上面的分支会让上限残留（实测残留 68，卸载后充不满）。
-# 没有原始值时按 100（不限制）复位。
-[ -z "$SOC_VAL" ] && SOC_VAL=100
-# 候选路径：记录中的路径 / 控制节点同级推导 / 已知兜底路径（路径无空格，重复写无害）
-set -- /sys/devices/platform/smart_charge/soc_limit \
-       /sys/devices/platform/soc/soc:smart_charge/soc_limit
-[ -n "$NODE" ] && set -- "$(dirname "$NODE")/soc_limit" "$@"
-[ -n "$SOC_FILE" ] && set -- "$SOC_FILE" "$@"
-SOC_DONE=""
-for s in "$@"; do
-  [ -n "$s" ] && [ -e "$s" ] && {
-    case "
-$SOC_DONE
-" in *"
-$s
-"*) ;; *)
-      write_node "$s" "$SOC_VAL"
-      echo "- 已复位充电上限 $s = $SOC_VAL"
-      SOC_DONE="$SOC_DONE
-$s"
-      ;;
-    esac
-  }
-done
+# 老版本装过 night_charging 的，顺手清掉标记
+NIGHT=/sys/class/power_supply/battery/night_charging
+[ -e "$NIGHT" ] && write_node "$NIGHT" 0
 
 # 4. 删除配置与运行数据
 rm -rf "$DATA"

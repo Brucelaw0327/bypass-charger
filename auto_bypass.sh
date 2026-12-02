@@ -57,107 +57,42 @@ _lg() {
 # 充电控制节点写操作的串行化锁在 common.sh 中定义，与 webui.sh / uninstall.sh 共用同一把 flock
 . "$MODULE_DIR/common.sh"
 
-# ---------- 探测控制节点（新系统在 smart_charge，旧系统在 battery） ----------
-NODE_CACHE="$MODULE_DIR/node.path"
-find_node() {
-  # 1. 缓存路径仍有效就直接用（避免每次轮询都做搜索）
-  if [ -f "$NODE_CACHE" ]; then
-    _c=""; read -r _c 2>/dev/null < "$NODE_CACHE"
-    if [ -n "$_c" ] && [ -e "$_c" ]; then
-      echo "$_c"; return 0
-    fi
-  fi
+# ---------- 控制节点（仅适配红米 K60 Ultra / corot / mt6985）----------
+# 本机的 night_charging 是空壳：写入成功、回读正常，但驱动 dmesg 里 night_chg_en 恒为 0，
+# 电池电流纹丝不动。真正的开关是 constant_charge_current：
+#   写 0     → 电池电流从 3.5A 降到 ~0（适配器直供整机，电池不充不放）
+#   写回原值 → 立刻恢复 3A 充电
+BATT_DIR=/sys/class/power_supply/battery
+CONTROL_FILE="$BATT_DIR/constant_charge_current"
 
-  # 2. 已知路径 + 通配。各机型 sysfs 层级不同：
-  #    平板 25113... -> platform/smart_charge/smart_night
-  #    手机 pudding  -> platform/soc/soc:smart_charge/smart_night
-  #    MTK 机型（如 corot/mt6985）-> power_supply/battery/night_charging
-  #    （MTK 的节点挂在 mtk_gauge 下，class 目录名不一定是 battery，故用通配）
-  for _p in \
-    /sys/devices/platform/smart_charge/smart_night \
-    /sys/devices/platform/*/smart_night \
-    /sys/devices/platform/*/*/smart_night \
-    /sys/class/power_supply/*/smart_night \
-    /sys/class/power_supply/*/night_charging \
-    /sys/class/qcom-battery/night_charging
-  do
-    for _f in $_p; do
-      if [ -e "$_f" ]; then
-        echo "$_f" > "$NODE_CACHE" 2>/dev/null
-        chmod 644 "$NODE_CACHE" 2>/dev/null
-        echo "$_f"; return 0
-      fi
-    done
-  done
-
-  # 3. 兜底：全盘搜一次（较慢，仅在前两步都失败时执行）。
-  #    不同机型节点名不同：smart_night（新）或 night_charging（旧，如 Redmi K60 Pro）
-  _f=$(find /sys/devices -maxdepth 10 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
-  if [ -n "$_f" ]; then
-    echo "$_f" > "$NODE_CACHE" 2>/dev/null
-    chmod 644 "$NODE_CACHE" 2>/dev/null
-    echo "$_f"; return 0
-  fi
-
-  return 1
-}
-
-CONTROL_FILE=$(find_node)
-if [ -z "$CONTROL_FILE" ]; then
-  lge "致命错误: 未找到夜间充电控制节点，本机型可能不支持"
+if [ ! -e "$CONTROL_FILE" ]; then
+  lge "致命错误: 未找到 $CONTROL_FILE，本模块仅适配红米 K60 Ultra（corot / mt6985）"
   # 退出码 3 = 本机型没有控制节点（看护据此放弃重启）。
   # 不能用 1：mksh 下被 TERM/INT 结束的脚本退出码也是 1，会和「正常被停止」混淆。
   exit 3
 fi
-lg "控制节点: $CONTROL_FILE"
-
-# ---------- 探测 soc_limit（优先使用）----------
-# soc_limit 在 smart_night 同级目录下，是厂商真正的"充电上限"。
-# 与 smart_night 的区别（实测）：
-#   smart_night=1 → 只是"开启夜间充电"，充到 80% 就停，低于 80% 的阈值无效
-#   soc_limit=N   → 精确上限，写 100 立刻恢复充电，写小于当前电量的值立刻停充
-# 所以有 soc_limit 的机型走它，没有的才退回 smart_night。
-SOC_LIMIT_FILE=""
-_d=${CONTROL_FILE%/*}
-[ -e "$_d/soc_limit" ] && SOC_LIMIT_FILE="$_d/soc_limit"
-if [ -n "$SOC_LIMIT_FILE" ]; then
-  lg "充电上限节点: $SOC_LIMIT_FILE（精确模式）"
-else
-  lgw "本机型无 soc_limit，退回夜间充电模式（阈值最低 80%）"
+# 恢复充电用的限流原值：优先用上次记录，其次读当前节点（0 视为无效），最后 22000000
+RESUME_FILE="$MODULE_DIR/resume.val"
+RESUME_VAL=""; read -r RESUME_VAL 2>/dev/null < "$RESUME_FILE"
+case "$RESUME_VAL" in ''|0|*[!0-9]*) RESUME_VAL="" ;; esac
+if [ -z "$RESUME_VAL" ]; then
+  RESUME_VAL=$(cat "$CONTROL_FILE" 2>/dev/null)
+  case "$RESUME_VAL" in ''|0|*[!0-9]*) RESUME_VAL=22000000 ;; esac
 fi
+lg "控制节点: $CONTROL_FILE（0=停 / $RESUME_VAL=恢复）"
 
-# ---------- MTK 辅助停充节点（mt6985）----------
-# 实测 corot（天玑 9200+ / HyperOS 3.0）：
-#   写 night_charging=1 → 驱动 dmesg 恒报 night_chg_en=0，电流纹丝不动，这个节点是空壳；
-#   constant_charge_current 才是真开关：写 0 → 电池电流从 3.5A 降到 ~0.2A（适配器直供整机），
-#   写回原值立刻恢复 3A 充电。
-# 所以 MTK 机型额外操作这个辅助节点：主节点照旧写（无害），真正停充靠它。
-AUX_FILE=""
-AUX_RESUME_VAL=""
-case "$(getprop ro.board.platform 2>/dev/null)" in
-  mt6985)
-    _aux="${CONTROL_FILE%/*}/constant_charge_current"
-    if [ -e "$_aux" ]; then
-      AUX_FILE="$_aux"
-      AUX_RESUME_VAL=$(cat "$_aux" 2>/dev/null)
-      case "$AUX_RESUME_VAL" in ''|0|*[!0-9]*) AUX_RESUME_VAL=22000000 ;; esac
-      lg "MTK 辅助停充节点: $AUX_FILE（0=停 / $AUX_RESUME_VAL=恢复）"
-    fi
-    ;;
-esac
-
-aux_stop() {
-  [ -z "$AUX_FILE" ] && return 0
-  _ac=""; read -r _ac 2>/dev/null < "$AUX_FILE"
-  case "$_ac" in ''|0|*[!0-9]*) ;; *) AUX_RESUME_VAL=$_ac ;; esac
-  [ "$_ac" = "0" ] || write_node "$AUX_FILE" 0
+# 停充：先把当前限流值记下来（重启后还能恢复），再写 0
+stop_charge() {
+  _c=""; read -r _c 2>/dev/null < "$CONTROL_FILE"
+  case "$_c" in ''|0|*[!0-9]*) ;; *) RESUME_VAL=$_c; echo "$RESUME_VAL" > "$RESUME_FILE" 2>/dev/null ;; esac
+  [ "$_c" = "0" ] || write_node "$CONTROL_FILE" 0
   return 0
 }
 
-aux_resume() {
-  [ -z "$AUX_FILE" ] && return 0
-  _ac=""; read -r _ac 2>/dev/null < "$AUX_FILE"
-  [ "$_ac" = "0" ] && write_node "$AUX_FILE" "$AUX_RESUME_VAL"
+# 恢复充电：把限流写回原值
+start_charge() {
+  _c=""; read -r _c 2>/dev/null < "$CONTROL_FILE"
+  [ "$_c" = "0" ] && write_node "$CONTROL_FILE" "$RESUME_VAL"
   return 0
 }
 
@@ -221,10 +156,7 @@ kill_old_instances
 cleanup() {
   # 长睡时 nap 拉起的 sleep 子进程，不杀会变孤儿继续挂 3600 秒
   [ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null
-  write_node "$CONTROL_FILE" 0
-  aux_resume   # MTK：constant_charge_current 归零后必须放开，否则卸载/退出后充不进电
-  # 精确模式：必须同时放开 soc_limit，否则停充后上限残留，设备充不到 100%
-  [ -n "$SOC_LIMIT_FILE" ] && write_node "$SOC_LIMIT_FILE" 100
+  start_charge
   # 只清理属于自己的运行文件：退出时可能已经有新实例在跑，
   # 无条件删除会把新实例的 pid / 锁删掉（真机遇到过：新守护还在跑但 daemon.pid 没了，
   # 结果 WebUI 显示「未运行」、插拔唤醒也找不到守护）
@@ -279,19 +211,10 @@ secs_until() {
 }
 
 # ---------- 恢复充电（进入任何空闲长睡前必须调用）----------
-# 空闲时若不复位，之前压低的 soc_limit / 置 1 的 smart_night 会一直残留，
+# 空闲时若不复位，之前压到 0 的 constant_charge_current 会一直残留，
 # 导致设备插着电却始终不充电。
 restore_charge() {
-  # 精确模式：放开充电上限
-  if [ -n "$SOC_LIMIT_FILE" ]; then
-    _cl=""; read -r _cl 2>/dev/null < "$SOC_LIMIT_FILE"
-    [ "$_cl" != "100" ] && write_node "$SOC_LIMIT_FILE" 100
-  fi
-    # 兼容模式：清掉夜间充电（旁路）标记；精确模式也一并清，防止残留
-    _c=""; read -r _c 2>/dev/null < "$CONTROL_FILE"
-    [ "$_c" != "0" ] && write_node "$CONTROL_FILE" 0
-    # MTK：同时放开辅助停充节点
-    aux_resume
+  start_charge
 }
 
 # ---------- 首次生成默认配置（含旧版迁移）----------
@@ -326,13 +249,10 @@ lg "守护进程启动 PID=$$"
 # 记录上一轮生效的阈值，用于判断配置是否被改动
 LAST_EN=""
 LAST_DI=""
-# 记录上次提示过的"低于厂商下限"的阈值，避免每轮刷日志
-LAST_WARN_EN=""
 # 记录当前空闲状态（schedule/disabled/unplugged/空），避免长睡期间重复打日志
 LAST_IDLE=""
-# 兼容模式「写入后验证」状态：
-# 插上电/刚开机时写的 smart_night=1 可能被厂商吞掉（实测 2026-11-21：04:04 写 1 无效，
-# 04:08 再写就生效），所以写完要验证是否真的停充，没停就重试几次。
+# 停充「写入后验证」状态：
+# 厂商热控可能在停充后把 constant_charge_current 改回大电流，写完要复核，没停就重压几次。
 VERIFY_LEFT=0
 VERIFY_AT=0
 
@@ -392,7 +312,6 @@ while :; do
     continue
   fi
 
-  cur=""; read -r cur 2>/dev/null < "$CONTROL_FILE"
 
   # ---------- 模块关闭 → 恢复充电后睡长觉 ----------
   if [ "$ENABLED" != "1" ]; then
@@ -451,120 +370,44 @@ while :; do
     [ "$IV" -lt 3 ] && IV=3
   fi
 
-  # ---------- 厂商下限 80%（仅限 smart_night 模式）----------
-  # smart_night 不是"立刻停止充电"的开关，而是"开启厂商夜间充电模式"的开关。
-  # 开启后厂商固定充到 80% 才停，所以低于 80% 的阈值在行为上不可能生效。
-  # 有 soc_limit 的机型走精确模式，不受此限。
-  if [ -z "$SOC_LIMIT_FILE" ] && [ "$ENABLE_THRESHOLD" -lt 80 ] 2>/dev/null; then
-    if [ "$LAST_WARN_EN" != "$ENABLE_THRESHOLD" ]; then
-      lgw "停止阈值 ${ENABLE_THRESHOLD}% 低于厂商下限 80%，已按 80% 执行"
-      LAST_WARN_EN=$ENABLE_THRESHOLD
-    fi
-    ENABLE_THRESHOLD=80
-  else
-    LAST_WARN_EN=""
-  fi
-
   # 阈值纠错：恢复点必须低于停止点，否则强制留 5% 滞回
   if [ "$DISABLE_THRESHOLD" -ge "$ENABLE_THRESHOLD" ] 2>/dev/null; then
     DISABLE_THRESHOLD=$((ENABLE_THRESHOLD - 5))
     [ "$DISABLE_THRESHOLD" -lt 1 ] && DISABLE_THRESHOLD=1
   fi
 
-  # ================= 精确模式：直接控制 soc_limit =================
-  # soc_limit 是厂商真正的充电上限，实测：
-  #   写 100 且当前 90% → 立刻 2.4A 充电
-  #   写 90  且当前 94% → 5 秒内停充
-  #   写入后长时间无人改写
-  # 因此只要压住这层，任意阈值（1-100）都能精确实现。
-  if [ -n "$SOC_LIMIT_FILE" ]; then
-    # 夜间充电标记必须保持 0：一旦为 1，厂商会按它自己的 80% 上限介入，
-    # 反而把 soc_limit 抢回去。
-    [ "$cur" != "0" ] && write_node "$CONTROL_FILE" 0
+  # ================= 旁路控制（constant_charge_current）=================
+  # cur=0 → 已停充（旁路中）；cur≠0 → 允许充电
+  cur=""; read -r cur 2>/dev/null < "$CONTROL_FILE"
+  case "$cur" in ''|*[!0-9]*) cur="$RESUME_VAL" ;; esac
+  if [ "$cur" = "0" ]; then cur_on=0; else cur_on=1; fi
 
-    cur_limit=""; read -r cur_limit 2>/dev/null < "$SOC_LIMIT_FILE"
-    case "$cur_limit" in ''|*[!0-9]*) cur_limit=100 ;; esac
-
-    if [ "$ENABLE_THRESHOLD" != "$LAST_EN" ] || [ "$DISABLE_THRESHOLD" != "$LAST_DI" ]; then
-      # 阈值刚被改过（或守护进程刚启动/刚插电）→ 按当前电量重新裁决，不走滞回
-      if [ "$cap" -ge "$ENABLE_THRESHOLD" ]; then
-        wl=$((ENABLE_THRESHOLD - 1))
-        [ "$wl" -lt 1 ] && wl=1
-      else
-        wl=100
-      fi
-      LAST_EN=$ENABLE_THRESHOLD
-      LAST_DI=$DISABLE_THRESHOLD
-    elif [ "$cap" -ge "$ENABLE_THRESHOLD" ]; then
-      wl=$((ENABLE_THRESHOLD - 1))          # 到达阈值 → 压到阈值以下即停充
-      [ "$wl" -lt 1 ] && wl=1
-    elif [ "$cap" -le "$DISABLE_THRESHOLD" ]; then
-      wl=100                                # 低于恢复阈值 → 放开充电
-    else
-      wl=$cur_limit                         # 滞回区：维持现状
-    fi
-
-    if [ "$wl" != "$cur_limit" ]; then
-      if write_node "$SOC_LIMIT_FILE" "$wl"; then
-        if [ "$wl" = "100" ]; then
-          lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 放开充电上限"
-        else
-          lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 停充（上限 ${wl}%）"
-        fi
-      else
-        lge "写入 soc_limit 失败: $SOC_LIMIT_FILE"
-      fi
-    fi
-
-    nap "$IV"
-    continue
-  fi
-
-  # ================= 兼容模式：无 soc_limit 的机型用 smart_night =================
-  # 阈值被改过、或守护进程刚启动/刚插电时，按当前电量重新裁决一次（不走滞回）。
-  # 否则把停止阈值调高到当前电量之上后，会一直卡在死区里不恢复充电。
+  # 阈值被改过、或刚启动/刚插电 → 按当前电量重新裁决（不走滞回）
   if [ "$ENABLE_THRESHOLD" != "$LAST_EN" ] || [ "$DISABLE_THRESHOLD" != "$LAST_DI" ]; then
-    if [ "$cap" -ge "$ENABLE_THRESHOLD" ]; then
-      desired=1
-    else
-      desired=0
-    fi
     LAST_EN=$ENABLE_THRESHOLD
     LAST_DI=$DISABLE_THRESHOLD
+    if [ "$cap" -ge "$ENABLE_THRESHOLD" ]; then desired_on=0; else desired_on=1; fi
   elif [ "$cap" -ge "$ENABLE_THRESHOLD" ]; then
-    desired=1
+    desired_on=0
   elif [ "$cap" -le "$DISABLE_THRESHOLD" ]; then
-    desired=0
+    desired_on=1
   else
-    desired=$cur        # 滞回区：保持当前状态
+    desired_on=$cur_on        # 滞回区：维持现状
   fi
 
-  # MTK（mt6985）：night_charging 是空壳，真正停充/恢复靠 constant_charge_current。
-  # 每轮都重申一次，厂商热控把限流改回去时能自动压回。
-  [ "$desired" = "1" ] && aux_stop
-  [ "$desired" = "0" ] && aux_resume
-
-  if [ "$cur" != "$desired" ]; then
-    if write_node "$CONTROL_FILE" "$desired"; then
-      if [ "$desired" = "1" ]; then
-        lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 开启旁路 [$st]"
-        # 写入后 20 秒验证是否真的停充，没停就重试（厂商可能吞掉刚插电时的这次写入）
-        VERIFY_LEFT=3
-        VERIFY_AT=$(( $(date +%s) + 20 ))
-      else
-        lg "电量 ${cap}%（停止 ${ENABLE_THRESHOLD}% / 恢复 ${DISABLE_THRESHOLD}%）-> 恢复充电 [$st]"
-        VERIFY_LEFT=0
-      fi
+  if [ "$desired_on" != "$cur_on" ]; then
+    if [ "$desired_on" = "0" ]; then
+      stop_charge
+      lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 开启旁路 [$st]"
+      VERIFY_LEFT=3
+      VERIFY_AT=$(( $(date +%s) + 20 ))
     else
-      lge "写入失败: $CONTROL_FILE"
+      start_charge
+      lg "电量 ${cap}%（停止 ${ENABLE_THRESHOLD}% / 恢复 ${DISABLE_THRESHOLD}%）-> 恢复充电 [$st]"
+      VERIFY_LEFT=0
     fi
-  fi
-
-  # ---------- 写入后验证：没停成就重写 ----------
-  # 厂商对 smart_night 的响应有延迟（实测 2~10 秒），而且刚开机/刚插电时可能整条丢掉。
-  # 写入后给 20 秒观察期，若仍在 >0.5A 充电就重写一次（最多 3 次，间隔 20 秒），
-  # 之后不再折腾，只记一条警告。
-  if [ "$desired" = "1" ] && [ "$cur" = "1" ] && [ "$VERIFY_LEFT" -gt 0 ]; then
+  elif [ "$desired_on" = "0" ] && [ "$VERIFY_LEFT" -gt 0 ]; then
+    # 旁路中驱动把限流改回去（又在大电流充电）→ 重新压 0，最多 3 次
     _now=$(date +%s)
     if [ "$_now" -ge "$VERIFY_AT" ]; then
       _cma=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
@@ -573,16 +416,16 @@ while :; do
         VERIFY_LEFT=$((VERIFY_LEFT - 1))
         VERIFY_AT=$((_now + 20))
         if [ "$VERIFY_LEFT" -gt 0 ]; then
-          lgw "写入旁路后仍在充电（$((_cma / 1000))mA），重试写入（剩 ${VERIFY_LEFT} 次）"
+          lgw "旁路中仍有 $((_cma / 1000))mA 充电，重新压 0（剩 ${VERIFY_LEFT} 次）"
         else
-          lgw "多次写入旁路后仍在充电（$((_cma / 1000))mA），暂停重试（下次插拔/改配置再试）"
+          lgw "多次压制仍在大电流充电（$((_cma / 1000))mA），暂停重试"
         fi
-        write_node "$CONTROL_FILE" 1
+        stop_charge
       else
-        VERIFY_LEFT=0        # 已经停充，验证通过
+        VERIFY_LEFT=0
       fi
     fi
-  elif [ "$desired" != "1" ] || [ "$cur" != "1" ]; then
+  else
     VERIFY_LEFT=0
   fi
 
