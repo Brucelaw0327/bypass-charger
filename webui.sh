@@ -386,6 +386,15 @@ case "$1" in
       # 精确模式：放开 soc_limit，避免上限残留导致不充电
       _sd=${NODE%/*}
       [ -e "$_sd/soc_limit" ] && write_node "$_sd/soc_limit" 100
+      # MTK（mt6985）：停用后必须放开 constant_charge_current，否则充不进电
+      if [ "$(getprop ro.board.platform 2>/dev/null)" = "mt6985" ]; then
+        _aux="$_sd/constant_charge_current"
+        if [ -e "$_aux" ]; then
+          _av=$(grep -m1 '^ORIG_AUX_VAL=' /data/adb/bypass_charger/orig.env 2>/dev/null | cut -d= -f2-)
+          case "$_av" in ''|0|*[!0-9]*) _av=22000000 ;; esac
+          write_node "$_aux" "$_av"
+        fi
+      fi
     fi
     echo "OK=stopped"
     ;;

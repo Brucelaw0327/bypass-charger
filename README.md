@@ -78,9 +78,9 @@
 | Redmi K60 Pro | `22127RK46C` (socrates) | 第二代骁龙8（SM8550） | Android 15 / HyperOS 3 | KernelSU | 兼容模式（`qcom-battery/night_charging`） |
 | 小米平板 6 Pro | `23046RP50C` | 第一代骁龙8+（SM8475） | Android 14 / HyperOS 3 | KernelSU | 兼容模式（`qcom-battery/night_charging`） |
 | Redmi K50 Pro | `22011211C` (matisse) | 天玑 9000（mt6983） | Android 14 / HyperOS 2.0.6 | KernelSU | 兼容模式（`battery/night_charging`） |
-| Redmi K60 Ultra | `23078RKD5C` (corot) | 天玑 9200+（mt6985） | Android 16 / HyperOS 3.0 | KernelSU | 兼容模式（`battery/night_charging`）※ |
+| Redmi K60 Ultra | `23078RKD5C` (corot) | 天玑 9200+（mt6985） | Android 16 / HyperOS 3.0 | KernelSU | 兼容模式（`night_charging` + `constant_charge_current`）※ |
 
-※ **红米 K60 Ultra（mt6985）**：2026-12-02 在真机确认节点存在、root 可写、回读正确，且驱动已读取标记（dmesg `night_charging_get_flag pinfo->night_charging=1`）；完整的「停充 → 恢复」充电周期待电量低于 80% 时复测。该机的 `smart_chg` 是单功能位（写 `1` 开启，写其它值清零），不携带电量百分比，因此无法做精确模式。
+※ **红米 K60 Ultra（mt6985）**：2026-12-02 真机实测，`night_charging` 是空壳 —— 写入后回读正常、dmesg 也能看到 `night_charging_get_flag ...=1`，但同一条 dmesg 里 `night_chg_en=0`，电池电流纹丝不动（4.3A → 5.5A）。真正能停充的是 `constant_charge_current`：写 `0` 后电池电流从 3.5A 降到 ~0.2A（适配器直供整机，电池几乎不充不放），写回原值立刻恢复 3A。模块已针对 mt6985 自动启用这个辅助节点，并在卸载/停用/退出时还原。该机 `smart_chg` 只接受单功能位（写 `1` 开启、其它值清零），`disable` 无效，`input_suspend=1` 是切断输入（电池放电）而非旁路，均未采用。
 
 **芯片与模式的关系（八台实测归纳）：**
 

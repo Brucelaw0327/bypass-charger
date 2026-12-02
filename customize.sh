@@ -85,6 +85,18 @@ if [ -n "$NODE" ] && [ ! -f "$ORIG_ENV" ]; then
   _print "✓ 已记录节点原始值，卸载时自动还原"
 fi
 
+# MTK（mt6985）：night_charging 是空壳，模块真正停充靠 constant_charge_current。
+# 单独记录它的原始值（老版本 orig.env 没有这两行，这里补上，供卸载还原）。
+if [ -n "$NODE" ] && [ "$(getprop ro.board.platform 2>/dev/null)" = "mt6985" ]; then
+  _aux_file="$(dirname "$NODE")/constant_charge_current"
+  if [ -e "$_aux_file" ] && ! grep -q '^ORIG_AUX_FILE=' "$ORIG_ENV" 2>/dev/null; then
+    _aux_val=$(cat "$_aux_file" 2>/dev/null)
+    case "$_aux_val" in ''|0|*[!0-9]*) _aux_val=22000000 ;; esac
+    printf 'ORIG_AUX_FILE=%s\nORIG_AUX_VAL=%s\n' "$_aux_file" "$_aux_val" >> "$ORIG_ENV" 2>/dev/null
+    _print "✓ MTK 辅助节点：$_aux_file（原始值 $_aux_val）"
+  fi
+fi
+
 # ---------- 配置迁移到模块目录外（更新时不会被清空）----------
 # 配置统一放在 /data/adb/bypass_charger/config.sh。管理器更新只替换模块目录，
 # 不会碰这里，所以阈值、定时等设置都能完整保留。

@@ -75,6 +75,18 @@ else
   echo "- 无原始记录，已按默认值复位充电节点"
 fi
 
+# 2.5 MTK（mt6985）辅助节点：constant_charge_current 被压到 0 后不放开就充不进电
+AUX_FILE=$(grep -m1 '^ORIG_AUX_FILE=' "$ORIG_ENV" 2>/dev/null | cut -d= -f2-)
+AUX_VAL=$(grep -m1 '^ORIG_AUX_VAL=' "$ORIG_ENV" 2>/dev/null | cut -d= -f2-)
+if [ -z "$AUX_FILE" ] && [ -n "$NODE" ] && [ "$(getprop ro.board.platform 2>/dev/null)" = "mt6985" ]; then
+  AUX_FILE="$(dirname "$NODE")/constant_charge_current"
+fi
+case "$AUX_VAL" in ''|0|*[!0-9]*) AUX_VAL=22000000 ;; esac
+if [ -n "$AUX_FILE" ] && [ -e "$AUX_FILE" ]; then
+  write_node "$AUX_FILE" "$AUX_VAL"
+  echo "- 已恢复 MTK 限流节点 $AUX_FILE = $AUX_VAL"
+fi
+
 # 3. 精确模式：无论有无 orig.env 记录，都必须复位 soc_limit。
 # 老版本 orig.env 没有 ORIG_SOC_FILE，只走上面的分支会让上限残留（实测残留 68，卸载后充不满）。
 # 没有原始值时按 100（不限制）复位。

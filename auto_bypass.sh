@@ -126,6 +126,41 @@ else
   lgw "本机型无 soc_limit，退回夜间充电模式（阈值最低 80%）"
 fi
 
+# ---------- MTK 辅助停充节点（mt6985）----------
+# 实测 corot（天玑 9200+ / HyperOS 3.0）：
+#   写 night_charging=1 → 驱动 dmesg 恒报 night_chg_en=0，电流纹丝不动，这个节点是空壳；
+#   constant_charge_current 才是真开关：写 0 → 电池电流从 3.5A 降到 ~0.2A（适配器直供整机），
+#   写回原值立刻恢复 3A 充电。
+# 所以 MTK 机型额外操作这个辅助节点：主节点照旧写（无害），真正停充靠它。
+AUX_FILE=""
+AUX_RESUME_VAL=""
+case "$(getprop ro.board.platform 2>/dev/null)" in
+  mt6985)
+    _aux="${CONTROL_FILE%/*}/constant_charge_current"
+    if [ -e "$_aux" ]; then
+      AUX_FILE="$_aux"
+      AUX_RESUME_VAL=$(cat "$_aux" 2>/dev/null)
+      case "$AUX_RESUME_VAL" in ''|0|*[!0-9]*) AUX_RESUME_VAL=22000000 ;; esac
+      lg "MTK 辅助停充节点: $AUX_FILE（0=停 / $AUX_RESUME_VAL=恢复）"
+    fi
+    ;;
+esac
+
+aux_stop() {
+  [ -z "$AUX_FILE" ] && return 0
+  _ac=""; read -r _ac 2>/dev/null < "$AUX_FILE"
+  case "$_ac" in ''|0|*[!0-9]*) ;; *) AUX_RESUME_VAL=$_ac ;; esac
+  [ "$_ac" = "0" ] || write_node "$AUX_FILE" 0
+  return 0
+}
+
+aux_resume() {
+  [ -z "$AUX_FILE" ] && return 0
+  _ac=""; read -r _ac 2>/dev/null < "$AUX_FILE"
+  [ "$_ac" = "0" ] && write_node "$AUX_FILE" "$AUX_RESUME_VAL"
+  return 0
+}
+
 # ---------- 单实例守卫：mkdir 原子锁 ----------
 # 扫描 /proc 匹配 cmdline 的方式在 mksh 下不可靠（还容易误杀执行它的 shell），
 # 改用 mkdir 的原子性做互斥锁：创建成功者即为唯一实例。
@@ -187,6 +222,7 @@ cleanup() {
   # 长睡时 nap 拉起的 sleep 子进程，不杀会变孤儿继续挂 3600 秒
   [ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null
   write_node "$CONTROL_FILE" 0
+  aux_resume   # MTK：constant_charge_current 归零后必须放开，否则卸载/退出后充不进电
   # 精确模式：必须同时放开 soc_limit，否则停充后上限残留，设备充不到 100%
   [ -n "$SOC_LIMIT_FILE" ] && write_node "$SOC_LIMIT_FILE" 100
   # 只清理属于自己的运行文件：退出时可能已经有新实例在跑，
@@ -251,9 +287,11 @@ restore_charge() {
     _cl=""; read -r _cl 2>/dev/null < "$SOC_LIMIT_FILE"
     [ "$_cl" != "100" ] && write_node "$SOC_LIMIT_FILE" 100
   fi
-  # 兼容模式：清掉夜间充电（旁路）标记；精确模式也一并清，防止残留
-  _c=""; read -r _c 2>/dev/null < "$CONTROL_FILE"
-  [ "$_c" != "0" ] && write_node "$CONTROL_FILE" 0
+    # 兼容模式：清掉夜间充电（旁路）标记；精确模式也一并清，防止残留
+    _c=""; read -r _c 2>/dev/null < "$CONTROL_FILE"
+    [ "$_c" != "0" ] && write_node "$CONTROL_FILE" 0
+    # MTK：同时放开辅助停充节点
+    aux_resume
 }
 
 # ---------- 首次生成默认配置（含旧版迁移）----------
@@ -500,6 +538,11 @@ while :; do
   else
     desired=$cur        # 滞回区：保持当前状态
   fi
+
+  # MTK（mt6985）：night_charging 是空壳，真正停充/恢复靠 constant_charge_current。
+  # 每轮都重申一次，厂商热控把限流改回去时能自动压回。
+  [ "$desired" = "1" ] && aux_stop
+  [ "$desired" = "0" ] && aux_resume
 
   if [ "$cur" != "$desired" ]; then
     if write_node "$CONTROL_FILE" "$desired"; then
