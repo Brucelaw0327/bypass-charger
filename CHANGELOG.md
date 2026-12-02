@@ -1,5 +1,13 @@
 # 更新日志
 
+## v10.3.8
+
+- 新增：红米 K60 Ultra（corot / 天玑 9200+ / mt6985 / HyperOS 3.0）适配。控制节点在 MTK 电量计下：`/sys/class/power_supply/battery/night_charging`，走兼容模式（阈值最低 80%）
+- 改进：节点候选增加 `power_supply/*/smart_night`、`power_supply/*/night_charging` 通配；兜底 `find` 深度 8 → 10（mt6985 的节点在第 9 层，原兜底搜不到）
+- 修正：安装脚本找不到节点时只提示 `smart_night`，现同时提示 `night_charging`，并给出可直接粘贴的确认命令
+- 修正：WebUI 端节点探测同步上述候选与深度，避免守护与前端结论不一致
+- 说明：K60 Ultra 的 `smart_chg` 是单功能位（写 `1` 开启，写其它值清 0），不带电量百分比，故不做精确模式
+
 ## v10.3.7
 
 - 新增：进程看护 `supervise.sh`，每 5 秒巡检一次，守护进程或插拔监听被系统杀掉后 5 秒内自动拉起；连续秒退时逐步退避到 60 秒，找不到控制节点（退出码 3）则不再空转

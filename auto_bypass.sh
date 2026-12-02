@@ -71,11 +71,14 @@ find_node() {
   # 2. 已知路径 + 通配。各机型 sysfs 层级不同：
   #    平板 25113... -> platform/smart_charge/smart_night
   #    手机 pudding  -> platform/soc/soc:smart_charge/smart_night
+  #    MTK 机型（如 corot/mt6985）-> power_supply/battery/night_charging
+  #    （MTK 的节点挂在 mtk_gauge 下，class 目录名不一定是 battery，故用通配）
   for _p in \
     /sys/devices/platform/smart_charge/smart_night \
     /sys/devices/platform/*/smart_night \
     /sys/devices/platform/*/*/smart_night \
-    /sys/class/power_supply/battery/night_charging \
+    /sys/class/power_supply/*/smart_night \
+    /sys/class/power_supply/*/night_charging \
     /sys/class/qcom-battery/night_charging
   do
     for _f in $_p; do
@@ -89,7 +92,7 @@ find_node() {
 
   # 3. 兜底：全盘搜一次（较慢，仅在前两步都失败时执行）。
   #    不同机型节点名不同：smart_night（新）或 night_charging（旧，如 Redmi K60 Pro）
-  _f=$(find /sys/devices -maxdepth 8 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
+  _f=$(find /sys/devices -maxdepth 10 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
   if [ -n "$_f" ]; then
     echo "$_f" > "$NODE_CACHE" 2>/dev/null
     chmod 644 "$NODE_CACHE" 2>/dev/null

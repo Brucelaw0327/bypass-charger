@@ -39,12 +39,13 @@ find_node() {
     fi
   fi
 
-  # 2. 已知路径 + 通配（各机型 sysfs 层级不同）
+  # 2. 已知路径 + 通配（各机型 sysfs 层级不同；MTK 机型节点在 power_supply 下）
   for _p in \
     /sys/devices/platform/smart_charge/smart_night \
     /sys/devices/platform/*/smart_night \
     /sys/devices/platform/*/*/smart_night \
-    /sys/class/power_supply/battery/night_charging \
+    /sys/class/power_supply/*/smart_night \
+    /sys/class/power_supply/*/night_charging \
     /sys/class/qcom-battery/night_charging
   do
     for _f in $_p; do
@@ -57,7 +58,7 @@ find_node() {
   done
 
   # 3. 兜底全盘搜一次（smart_night 或 night_charging 两种节点名）
-  _f=$(find /sys/devices -maxdepth 8 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
+  _f=$(find /sys/devices -maxdepth 10 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
   if [ -n "$_f" ]; then
     echo "$_f" > "$NODE_CACHE" 2>/dev/null
     chmod 644 "$NODE_CACHE" 2>/dev/null

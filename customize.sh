@@ -32,18 +32,19 @@ for _p in \
   /sys/devices/platform/smart_charge/smart_night \
   /sys/devices/platform/*/smart_night \
   /sys/devices/platform/*/*/smart_night \
-  /sys/class/power_supply/battery/night_charging \
+  /sys/class/power_supply/*/smart_night \
+  /sys/class/power_supply/*/night_charging \
   /sys/class/qcom-battery/night_charging
 do
   for _f in $_p; do
     [ -e "$_f" ] && { NODE="$_f"; break 2; }
   done
 done
-[ -z "$NODE" ] && NODE=$(find /sys/devices -maxdepth 8 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
+[ -z "$NODE" ] && NODE=$(find /sys/devices -maxdepth 10 \( -name smart_night -o -name night_charging \) -type f 2>/dev/null | head -1)
 
 if [ -z "$NODE" ]; then
-  _print "✗ 未找到 smart_night 节点，本机型可能不支持"
-  _print "  手动确认：find /sys/devices -maxdepth 7 -name smart_night"
+  _print "✗ 未找到 smart_night / night_charging 节点，本机型可能不支持"
+  _print "  手动确认：su -c 'find /sys/devices -maxdepth 10 -name night_charging'"
 else
   _print "✓ 控制节点：$NODE"
   _d=$(dirname "$NODE")
@@ -53,6 +54,9 @@ else
   else
     _print "✓ 未检测到 soc_limit → 【兼容模式】"
     _print "  充电阈值最低 80%（厂商夜间充电上限）"
+    case "$NODE" in
+      *night_charging) _print "  控制节点为 night_charging（MTK / 老 MIUI 机型）" ;;
+    esac
   fi
 fi
 

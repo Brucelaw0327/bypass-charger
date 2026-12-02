@@ -78,24 +78,28 @@
 | Redmi K60 Pro | `22127RK46C` (socrates) | 第二代骁龙8（SM8550） | Android 15 / HyperOS 3 | KernelSU | 兼容模式（`qcom-battery/night_charging`） |
 | 小米平板 6 Pro | `23046RP50C` | 第一代骁龙8+（SM8475） | Android 14 / HyperOS 3 | KernelSU | 兼容模式（`qcom-battery/night_charging`） |
 | Redmi K50 Pro | `22011211C` (matisse) | 天玑 9000（mt6983） | Android 14 / HyperOS 2.0.6 | KernelSU | 兼容模式（`battery/night_charging`） |
+| Redmi K60 Ultra | `23078RKD5C` (corot) | 天玑 9200+（mt6985） | Android 16 / HyperOS 3.0 | KernelSU | 兼容模式（`battery/night_charging`）※ |
 
-**芯片与模式的关系（七台实测归纳）：**
+※ **红米 K60 Ultra（mt6985）**：2026-12-02 在真机确认节点存在、root 可写、回读正确，且驱动已读取标记（dmesg `night_charging_get_flag pinfo->night_charging=1`）；完整的「停充 → 恢复」充电周期待电量低于 80% 时复测。该机的 `smart_chg` 是单功能位（写 `1` 开启，写其它值清零），不携带电量百分比，因此无法做精确模式。
+
+**芯片与模式的关系（八台实测归纳）：**
 
 - 第五代骁龙8至尊版（SM8850）→ 充电驱动提供 `soc_limit` → **精确模式（1–100%）**
 - 小米**玄戒 O1**、第一代骁龙8+（SM8475）、第二代骁龙8（SM8550）、**天玑 9000（mt6983）** → 无 `soc_limit` → 兼容模式（最低 80%）
 - 联发科机型用 MTK 电量计的 `battery/night_charging`（实测 K50 Pro：写 1 后电流从 2.5A 直接降到 0，写 0 立刻恢复充电，双向都有效）
+- 天玑 9200+（mt6985）同为 MTK 电量计路径，但节点在第 9 层（`platform/soc/*/i2c-*/*/…:mtk_gauge/power_supply/battery/`），兜底 `find` 已放宽到 10 层
 
 不同机型的节点路径和名称都不一样，模块已自动探测：
 
 - 第五代骁龙8至尊版（SM8850）：`platform/soc/soc:smart_charge/smart_night` + `soc_limit`
 - 小米玄戒 O1：`platform/smart_charge/smart_night`（无 `soc_limit`）
 - 第一代骁龙8+（SM8475）/ 第二代骁龙8（SM8550）：`qcom-battery/night_charging`
-- 天玑 9000（mt6983）：`battery/night_charging`（真实路径在 `mtk_gauge` 下）
+- 天玑 9000（mt6983）/ 天玑 9200+（mt6985）：`battery/night_charging`（真实路径在 `mtk_gauge` 下）
 
 如果你的机型节点名字不一样，可以手动确认：
 
 ```bash
-su -c 'find /sys/devices -maxdepth 8 \( -name "smart_night" -o -name "night_charging" \)'
+su -c 'find /sys/devices -maxdepth 10 \( -name "smart_night" -o -name "night_charging" \)'
 ```
 
 只要这条命令有输出，模块基本就能用。没有输出则说明该机型没有这个功能。
