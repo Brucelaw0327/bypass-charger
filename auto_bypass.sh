@@ -81,11 +81,9 @@ if [ -z "$RESUME_VAL" ]; then
 fi
 lg "控制节点: $CONTROL_FILE（0=停 / $RESUME_VAL=恢复）"
 
-# 停充：先把当前限流值记下来（重启后还能恢复），再写 0
+# 停充：把限流压到 0（驱动会自己改回大电流，巡检发现还有电流时会再压一次）
 stop_charge() {
-  _c=""; read -r _c 2>/dev/null < "$CONTROL_FILE"
-  case "$_c" in ''|0|*[!0-9]*) ;; *) RESUME_VAL=$_c; echo "$RESUME_VAL" > "$RESUME_FILE" 2>/dev/null ;; esac
-  [ "$_c" = "0" ] || write_node "$CONTROL_FILE" 0
+  write_node "$CONTROL_FILE" 0
   return 0
 }
 
@@ -251,11 +249,8 @@ LAST_EN=""
 LAST_DI=""
 # 记录当前空闲状态（schedule/disabled/unplugged/空），避免长睡期间重复打日志
 LAST_IDLE=""
-# 停充「写入后验证」状态：
-# 厂商热控可能在停充后把 constant_charge_current 改回大电流，写完要复核，没停就重压几次。
-VERIFY_LEFT=0
-VERIFY_AT=0
-
+# 当前旁路状态（1=旁路中/停充，0=允许充电），用于只在状态切换时打日志
+LAST_BP=""
 while :; do
   # 模块被 KernelSU 禁用则退出
   if [ -f "$MODULE_DIR/disable" ]; then
@@ -377,10 +372,13 @@ while :; do
   fi
 
   # ================= 旁路控制（constant_charge_current）=================
-  # cur=0 → 已停充（旁路中）；cur≠0 → 允许充电
-  cur=""; read -r cur 2>/dev/null < "$CONTROL_FILE"
-  case "$cur" in ''|*[!0-9]*) cur="$RESUME_VAL" ;; esac
-  if [ "$cur" = "0" ]; then cur_on=0; else cur_on=1; fi
+  # 本机驱动会周期性改写 constant_charge_current（热控/PDM 自己算的限流），
+  # 但写 0 后 PDM 保持 fcc=0，所以不能看节点回读值，要看电池电流：
+  #   |电流| > 0.5A → 真在充电；≈0 → 已停充（适配器直供）。
+  _cm=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
+  case "$_cm" in ''|*[!0-9]*) _cm=0 ;; esac
+  charging=0
+  [ "$_cm" -gt 500000 ] 2>/dev/null && charging=1
 
   # 阈值被改过、或刚启动/刚插电 → 按当前电量重新裁决（不走滞回）
   if [ "$ENABLE_THRESHOLD" != "$LAST_EN" ] || [ "$DISABLE_THRESHOLD" != "$LAST_DI" ]; then
@@ -391,42 +389,25 @@ while :; do
     desired_on=0
   elif [ "$cap" -le "$DISABLE_THRESHOLD" ]; then
     desired_on=1
+  elif [ "$LAST_BP" = "1" ]; then
+    desired_on=0        # 滞回区：维持现状
   else
-    desired_on=$cur_on        # 滞回区：维持现状
+    desired_on=1
   fi
 
-  if [ "$desired_on" != "$cur_on" ]; then
-    if [ "$desired_on" = "0" ]; then
-      stop_charge
+  if [ "$desired_on" = "0" ]; then
+    # 只在真的还有电流时重压，避免每轮空写
+    [ "$charging" = "1" ] && stop_charge
+    if [ "$LAST_BP" != "1" ]; then
       lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 开启旁路 [$st]"
-      VERIFY_LEFT=3
-      VERIFY_AT=$(( $(date +%s) + 20 ))
-    else
-      start_charge
-      lg "电量 ${cap}%（停止 ${ENABLE_THRESHOLD}% / 恢复 ${DISABLE_THRESHOLD}%）-> 恢复充电 [$st]"
-      VERIFY_LEFT=0
-    fi
-  elif [ "$desired_on" = "0" ] && [ "$VERIFY_LEFT" -gt 0 ]; then
-    # 旁路中驱动把限流改回去（又在大电流充电）→ 重新压 0，最多 3 次
-    _now=$(date +%s)
-    if [ "$_now" -ge "$VERIFY_AT" ]; then
-      _cma=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
-      case "$_cma" in ''|*[!0-9]*) _cma=0 ;; esac
-      if [ "$st" = "Charging" ] && [ "$_cma" -gt 500000 ] 2>/dev/null; then
-        VERIFY_LEFT=$((VERIFY_LEFT - 1))
-        VERIFY_AT=$((_now + 20))
-        if [ "$VERIFY_LEFT" -gt 0 ]; then
-          lgw "旁路中仍有 $((_cma / 1000))mA 充电，重新压 0（剩 ${VERIFY_LEFT} 次）"
-        else
-          lgw "多次压制仍在大电流充电（$((_cma / 1000))mA），暂停重试"
-        fi
-        stop_charge
-      else
-        VERIFY_LEFT=0
-      fi
+      LAST_BP=1
     fi
   else
-    VERIFY_LEFT=0
+    start_charge
+    if [ "$LAST_BP" != "0" ]; then
+      lg "电量 ${cap}%（停止 ${ENABLE_THRESHOLD}% / 恢复 ${DISABLE_THRESHOLD}%）-> 恢复充电 [$st]"
+      LAST_BP=0
+    fi
   fi
 
   nap "$IV"
