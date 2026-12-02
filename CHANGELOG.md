@@ -5,6 +5,7 @@
 - 修复：红米 K60 Ultra（mt6985）上 `night_charging` 是空壳 —— 写入后驱动 dmesg 恒报 `night_chg_en=0`、电池电流纹丝不动，v10.3.8 的兼容模式在该机实际不生效
 - 新增：mt6985 辅助停充。实测 `constant_charge_current` 写 0 可把电池电流从 3.5A 压到 ~0.2A（适配器直供整机，电池几乎不充不放），写回原值立即恢复 3A；守护每轮重申，厂商热控改回去时能自动压回
 - 新增：安装时记录 `constant_charge_current` 原始值（`orig.env` 的 `ORIG_AUX_*`），卸载 / WebUI 停用 / 守护退出时自动还原，避免残留 0 导致充不进电
+- 移除：`module.prop` 的 `updateJson` —— 上游一发版就会提示更新并覆盖掉 mt6985 适配（本 fork 不参与在线更新），描述同步去掉「在线更新」
 - 说明：`smart_chg` 在该机只接受单功能位（写 1 开启，其它值清零），不携带电量百分比；`disable` 无效；`input_suspend=1` 是断输入（电池放电），不是旁路，均未采用
 
 ## v10.3.8
