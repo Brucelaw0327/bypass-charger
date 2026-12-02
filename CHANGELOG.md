@@ -1,5 +1,11 @@
 # 更新日志
 
+## v10.4.1
+
+- 修正定位：本机固件没有真旁路接口（`night_charging` 空壳、`capacity`/`charge_full`/`CV` 只读、`battcont` 是 ADC 阈值），300mA 是 IC 硬件下限
+- 模块名称改为「充电限流（K60 Ultra）」，描述如实说明只能压到 300mA
+- README 重写：实测证据表、热点场景建议、温度查看命令
+
 ## v10.4.0
 
 - 精简为**红米 K60 Ultra 专用**（corot / mt6985），删除多机型分支：`soc_limit` 精确模式、`smart_night`、`qcom-battery` 路径、节点自动探测与兜底 `find`

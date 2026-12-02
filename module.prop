@@ -1,7 +1,7 @@
 # File: module.prop
 id=bypass_charger
-name=自动旁路供电（K60 Ultra）
-version=v10.4.0
-versionCode=140
+name=充电限流（K60 Ultra）
+version=v10.4.1
+versionCode=141
 author=爱哭的小女孩龍（酷安）· 原作 柳下惠77
-description=仅适配红米 K60 Ultra（corot / mt6985）：写 constant_charge_current 停充，到设定电量后由适配器直供、电池不充不放。默认 80% 停 / 75% 恢复，支持 KsuWebUI。基于 QiZhi-yi/bypass-charger v10.3.7 精简。
+description=仅适配红米 K60 Ultra（corot / mt6985）：电量到阈值后把充电压到硬件下限 300mA，降低热点长期插电时的充电发热（本机无法真正断充）。默认 80% 起压 / 75% 解除，支持 KsuWebUI。基于 QiZhi-yi/bypass-charger v10.3.7 精简。

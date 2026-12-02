@@ -53,11 +53,11 @@ conf_default() {
 
 conf_comment() {
   case "$1" in
-    ENABLED)            echo "模块总开关：1=启用旁路 / 0=关闭（关闭后恢复充电）" ;;
-    ENABLE_THRESHOLD)   echo "停止充电阈值(%)：电量升到此值开启旁路" ;;
+    ENABLED)            echo "模块总开关：1=启用限流 / 0=关闭（关闭后恢复充电）" ;;
+    ENABLE_THRESHOLD)   echo "停止充电阈值(%)：电量升到此值开始限流" ;;
     DISABLE_THRESHOLD)  echo "恢复充电阈值(%)：电量降到此值恢复充电，须低于停止阈值至少 5" ;;
     CHECK_INTERVAL)     echo "巡检间隔(秒)：插电时多久检查一次电量，5-600" ;;
-    SCHEDULE_ENABLED)   echo "定时旁路开关：1=仅在下面时段启用 / 0=全天启用" ;;
+    SCHEDULE_ENABLED)   echo "定时限流开关：1=仅在下面时段启用 / 0=全天启用" ;;
     SCHEDULE_START)     echo "定时开始时间(HH:MM)" ;;
     SCHEDULE_END)       echo "定时结束时间(HH:MM)，跨午夜时填小于开始时间的值" ;;
   esac
@@ -222,7 +222,7 @@ case "$1" in
     if [ "$_u" = "1" ] && [ "$NODE_VAL" = "0" ]; then
       _ac=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
       case "$_ac" in ''|*[!0-9]*) _ac=0 ;; esac
-      if [ "$PST" = "Charging" ] && [ "$_ac" -gt 500000 ] 2>/dev/null; then
+      if [ "$PST" = "Charging" ] && [ "$_ac" -gt 1000000 ] 2>/dev/null; then
         BYPASS=0
       else
         BYPASS=1

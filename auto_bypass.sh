@@ -31,7 +31,7 @@ STAT_FILE="/sys/class/power_supply/battery/status"
 # 电流（微安，负值=在充电）。兼容模式判断「厂商是否无视旁路标记仍在充」要用
 CUR_FILE="/sys/class/power_supply/battery/current_now"
 USB_ONLINE="/sys/class/power_supply/usb/online"
-WL_ONLINE="/sys/class/power_supply/wireless/online"
+USB_PRESENT="/sys/class/power_supply/usb/present"
 # 空闲（未插电 / 模块关闭）时的巡检间隔，比正常巡检更长以省电。
 # 未插电时仍需定期醒来检测「插上充电器」这一事件。
 IDLE_INTERVAL=60
@@ -230,11 +230,11 @@ fi
 
 if [ ! -f "$CONF_FILE" ]; then
   cat > "$CONF_FILE" <<-EOF
-ENABLED=1  # 模块总开关：1=启用旁路 / 0=关闭（关闭后恢复充电）
-ENABLE_THRESHOLD=80  # 停止充电阈值(%)：电量升到此值开启旁路
+ENABLED=1  # 模块总开关：1=启用限流 / 0=关闭（关闭后恢复充电）
+ENABLE_THRESHOLD=80  # 停止充电阈值(%)：电量升到此值开始限流
 DISABLE_THRESHOLD=75  # 恢复充电阈值(%)：电量降到此值恢复充电，须低于停止阈值至少 5
 CHECK_INTERVAL=15  # 巡检间隔(秒)：插电时多久检查一次电量，5-600
-SCHEDULE_ENABLED=0  # 定时旁路开关：1=仅在下面时段启用 / 0=全天启用
+SCHEDULE_ENABLED=0  # 定时限流开关：1=仅在下面时段启用 / 0=全天启用
 SCHEDULE_START=23:00  # 定时开始时间(HH:MM)
 SCHEDULE_END=07:00  # 定时结束时间(HH:MM)，跨午夜时填小于开始时间的值
 EOF
@@ -251,6 +251,8 @@ LAST_DI=""
 LAST_IDLE=""
 # 当前旁路状态（1=旁路中/停充，0=允许充电），用于只在状态切换时打日志
 LAST_BP=""
+# 连续判成「未插电」的轮数，防 PDM 切换瞬间的假信号
+UNPLUG_N=0
 while :; do
   # 模块被 KernelSU 禁用则退出
   if [ -f "$MODULE_DIR/disable" ]; then
@@ -337,10 +339,21 @@ while :; do
   powered=0
   _u=""; read -r _u 2>/dev/null < "$USB_ONLINE"
   [ "$_u" = "1" ] && powered=1
-  _w=""; read -r _w 2>/dev/null < "$WL_ONLINE"
-  [ "$_w" = "1" ] && powered=1
+  # usb/online 在 PDM 切换供电通路的瞬间会短暂掉 0（实测 23:56:59 / 23:59:30 误判拔电，
+  # 结果把限流放开、电量从 80 冲到 82）。三重兜底 + 连续两次才算拔电：
+  #   1) usb/present = 1 说明线还插着
+  #   2) 电池状态 Charging / Full / Not charging 说明还在供电
+  #   3) 连续两轮都判成未插电才真的执行复位（间隔 5 秒）
+  _up=""; read -r _up 2>/dev/null < "$USB_PRESENT"
+  [ "$_up" = "1" ] && powered=1
+  case "$st" in Charging*|Full*|"Not charging") powered=1 ;; esac
 
   if [ "$powered" = "0" ]; then
+    UNPLUG_N=$((UNPLUG_N + 1))
+    if [ "$UNPLUG_N" -lt 2 ]; then
+      nap 5
+      continue
+    fi
     restore_charge
     if [ "$LAST_IDLE" != "unplugged" ]; then
       lg "未接电源（电量 ${cap}%），已恢复充电并进入长睡"
@@ -349,12 +362,15 @@ while :; do
     # 清空阈值记忆，让插电瞬间按当前电量重新裁决，而不是沿用旧的滞回状态
     LAST_EN=""
     LAST_DI=""
+    LAST_BP=""
+    UNPLUG_N=0
     nap "$idle"
     continue
   fi
 
   # 进入正常巡检，清掉空闲标记
   LAST_IDLE=""
+  UNPLUG_N=0
 
   # 自适应巡检间隔：只在"还差 1~3% 就到停止阈值"时用快档（CHECK_INTERVAL/10，最小 3 秒），
   # 保证精确停充不冲过头；其余（远处充电中 / 已旁路）都用 CHECK_INTERVAL，避免白白唤醒。
@@ -378,7 +394,8 @@ while :; do
   _cm=$(tr -cd '0-9' < "$CUR_FILE" 2>/dev/null)
   case "$_cm" in ''|*[!0-9]*) _cm=0 ;; esac
   charging=0
-  [ "$_cm" -gt 500000 ] 2>/dev/null && charging=1
+  # 旁路时电流在 0 附近抖动（±0.3~0.5A），阈值取 1A，避免把噪声当成还在充电
+  [ "$_cm" -gt 1000000 ] 2>/dev/null && charging=1
 
   # 阈值被改过、或刚启动/刚插电 → 按当前电量重新裁决（不走滞回）
   if [ "$ENABLE_THRESHOLD" != "$LAST_EN" ] || [ "$DISABLE_THRESHOLD" != "$LAST_DI" ]; then
@@ -399,7 +416,7 @@ while :; do
     # 只在真的还有电流时重压，避免每轮空写
     [ "$charging" = "1" ] && stop_charge
     if [ "$LAST_BP" != "1" ]; then
-      lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 开启旁路 [$st]"
+      lg "电量 ${cap}%（停止阈值 ${ENABLE_THRESHOLD}%）-> 开始限流 300mA [$st]"
       LAST_BP=1
     fi
   else
