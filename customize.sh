@@ -97,4 +97,39 @@ else
   _print "✓ 首次安装，将使用默认阈值（80% 停 / 75% 恢复）"
 fi
 
+# ==================== 升级后立即生效（不依赖重启替换）====================
+# KSU 的 modules_update → modules 替换只在「完整重启」后发生；没重启（或替换异常）
+# 时新代码不会生效，表现为「升级了但没变化，得卸载重装才行」。
+# 这里在升级安装时直接：杀旧进程树 → 清运行标记/锁 → 铺新代码到 modules → 立即拉起。
+# 首次安装（无旧目录）跳过，交给重启后的 service.sh 启动。
+OLD_DIR=/data/adb/modules/bypass_charger
+if [ -f "$OLD_DIR/module.prop" ]; then
+  _print "──────────────────────────────"
+  _print "检测到旧版本，执行「升级后立即生效」"
+
+  # 1. 杀旧进程树（公共函数在 common.sh：daemon_pid / kill_tree / sweep_logcat）
+  . "$MODPATH/common.sh"
+  _dp=$(daemon_pid)
+  [ -n "$_dp" ] && kill "$_dp" 2>/dev/null
+  for L in "$OLD_DIR/.supervise.lock" /data/adb/bypass_charger/.watch.lock; do
+    if [ -f "$L/pid" ]; then
+      _p=$(cat "$L/pid" 2>/dev/null)
+      [ -n "$_p" ] && kill_tree "$_p"
+    fi
+  done
+  sweep_logcat
+  sleep 1
+
+  # 2. 清运行标记与锁（.stop 会阻止看护拉起，必须清）
+  rm -f "$OLD_DIR/.stop" "$OLD_DIR/daemon.pid"
+  rm -rf "$OLD_DIR/.lock" "$OLD_DIR/.supervise.lock" /data/adb/bypass_charger/.watch.lock
+
+  # 3. 把新代码铺到 modules 目录（先杀后铺，避免覆盖正在运行的脚本）
+  cp -a "$MODPATH/." "$OLD_DIR/"
+
+  # 4. 立即拉起看护进程（后台，脱离安装器；supervise 会再拉起守护与监听）
+  nohup sh "$OLD_DIR/supervise.sh" >/dev/null 2>&1 &
+  _print "✓ 已用新版本重启守护进程（无需重启手机）"
+fi
+
 _print "──────────────────────────────"
