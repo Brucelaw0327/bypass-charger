@@ -1,5 +1,11 @@
 # 更新日志
 
+## v10.4.2
+
+- 适配 HyperOS 4 / Android 17（corot / OS4.0.3.0.XMLCNXM，内核 5.15.197）
+- 实测确认控制节点 /sys/class/power_supply/battery/constant_charge_current 仍有效：电量 88%（阈值 80%）时守护启动并限流，current_now 降到约 0.30A
+- 脚本逻辑无需改动，更新版本号与系统适配说明
+
 ## v10.4.1
 
 - 修正定位：本机固件没有真旁路接口（`night_charging` 空壳、`capacity`/`charge_full`/`CV` 只读、`battcont` 是 ADC 阈值），300mA 是 IC 硬件下限

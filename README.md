@@ -1,7 +1,10 @@
 # 充电限流 · 红米 K60 Ultra 专用
 
 基于 [QiZhi-yi/bypass-charger](https://github.com/QiZhi-yi/bypass-charger) 精简的单机型模块，
-只适配 **红米 K60 Ultra（corot / 天玑 9200+ / mt6985 / HyperOS 3.0 / Android 16）**。
+只适配 **红米 K60 Ultra（corot / 天玑 9200+ / mt6985 / HyperOS 3.0 / 4.0，Android 16 / 17）**。
+
+- HyperOS 3.0.305.0.WMLCNXM（Android 16）：已实测
+- HyperOS 4.0.3.0.XMLCNXM（Android 17）：已实测，控制节点与限流行为一致
 
 **它不是旁路充电。** 这台机器的固件没有提供「断开电池、只由适配器供电」的接口（下面有实测证据），
 模块能做的是：**电量到阈值后，把「电池充电电流」压到硬件下限 300mA**，用于热点这类长期插电的场景降低充电发热。
