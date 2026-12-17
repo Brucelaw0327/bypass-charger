@@ -18,7 +18,7 @@
 | 插电、100% | 适配器 | 0，浮充静置 |
 | 拔电 / 关闭模块 | 电池 | 写回原限流值，正常 |
 
-- 阈值默认 80% 停 / 75% 恢复，可在 WebUI 或 `/data/adb/bypass_charger/config.sh` 修改
+- 阈值默认 80% 停 / 75% 恢复，可在 `/data/adb/bypass_charger/config.sh` 修改
 - **300mA 是电池侧电流，不是适配器总输出**：系统负载照常从适配器取电，两者不互相抢，适配器总功率 = 系统负载 + 0.3W 左右
 - 每条巡检只在状态切换时写一次日志，不会刷屏
 - 拔电、停用、卸载都会把 `constant_charge_current` 写回原值（记录在 `resume.val`）
@@ -59,10 +59,8 @@ service.sh        开机启动
 supervise.sh      看护（守护退出 5 秒内拉起）
 watch.sh          插拔监听（logcat battery_status 事件）
 auto_bypass.sh    守护主循环（阈值判定 + 限流）
-webui.sh          KsuWebUI 后端
 uninstall.sh      卸载：恢复限流原值、清理数据
 common.sh         共用函数（flock 串行写节点）
-webroot/          WebUI 单页
 ```
 
 ## 许可

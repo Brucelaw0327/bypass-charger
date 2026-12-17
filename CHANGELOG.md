@@ -1,5 +1,10 @@
 # 更新日志
 
+## v10.4.3
+
+- 移除 KsuWebUI 图形界面（webui.sh / webroot），配置改为编辑 `/data/adb/bypass_charger/config.sh`
+- 精简安装包与安装脚本，仅保留守护、看护、插拔监听与卸载恢复
+
 ## v10.4.2
 
 - 适配 HyperOS 4 / Android 17（corot / OS4.0.3.0.XMLCNXM，内核 5.15.197）
